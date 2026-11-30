@@ -1,0 +1,399 @@
+{% extends "base.html" %}
+{% block title %}我的跨境单{% endblock %}
+{% block content %}
+<div style="max-width:1180px;margin:0 auto;padding:20px 16px 60px">
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:12px">
+    <div>
+      <h1 style="font-size:24px;margin:0">{{ '全部跨境单' if admin_mode else '我的跨境单' }}</h1>
+      <p style="color:var(--muted);margin:6px 0 0;font-size:13px">顺丰港澳台小件寄件记录与物流状态</p>
+    </div>
+    <div style="display:flex;gap:10px">
+      <a class="btn btn-secondary btn-sm" href="/cross-border">✍️ 新建跨境单</a>
+      <a class="btn btn-secondary btn-sm" href="/api/cross-border/export">⬇️ 导出CSV</a>
+    </div>
+  </div>
+
+  <div id="created-tip" style="display:none;background:#f6ffed;border:1px solid #b7eb8f;color:#389e0d;padding:12px 16px;border-radius:8px;margin-bottom:14px"></div>
+
+  <div class="card" style="margin-bottom:14px;padding:12px 16px">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px" id="status-tabs">
+      <button class="btn btn-ghost btn-sm status-tab active" data-status="" style="border-color:var(--primary)">全部</button>
+      <button class="btn btn-ghost btn-sm status-tab" data-status="pending">待审核</button>
+      <button class="btn btn-ghost btn-sm status-tab" data-status="approved">已通过</button>
+      <button class="btn btn-ghost btn-sm status-tab" data-status="rejected">审核失败</button>
+      <button class="btn btn-ghost btn-sm status-tab" data-status="failed">下单失败</button>
+      <button class="btn btn-ghost btn-sm status-tab" data-status="transit">在途</button>
+      <button class="btn btn-ghost btn-sm status-tab" data-status="delivered">已签收</button>
+    </div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+      <input class="form-input" id="keyword" placeholder="搜索订单号 / 运单号 / 收件人" style="max-width:260px">
+      <select class="form-select" id="status-filter" style="max-width:150px">
+        <option value="">全部状态</option>
+        <option value="pending">待审核</option>
+        <option value="rejected">审核失败</option>
+        <option value="approved">已通过</option>
+        <option value="ordered">已下单</option>
+        <option value="pending_pickup">待揽收</option>
+        <option value="picked">已揽收</option>
+        <option value="transit">在途</option>
+        <option value="delivered">已签收</option>
+        <option value="failed">下单失败</option>
+        <option value="dispatch_uncertain">待核对下单结果</option>
+        <option value="cancelled">已取消</option>
+      </select>
+      <span style="color:var(--muted);font-size:12px">提交日期</span>
+      <input class="form-input" type="date" id="date-from" style="max-width:150px">
+      <span style="color:var(--muted);font-size:12px">至</span>
+      <input class="form-input" type="date" id="date-to" style="max-width:150px">
+      <button class="btn btn-secondary btn-sm" id="search-btn">查询</button>
+      <button class="btn btn-ghost btn-sm" id="reset-btn">重置</button>
+    </div>
+  </div>
+
+  <div class="card" style="padding:0;overflow:hidden">
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead style="background:var(--bg);color:var(--muted)">
+        <tr>
+          <th style="padding:12px;text-align:left">订单号</th>
+          <th style="padding:12px;text-align:left">寄往地区</th>
+          <th style="padding:12px;text-align:left">收件人</th>
+          <th style="padding:12px;text-align:left">物品</th>
+          <th style="padding:12px;text-align:left">申报价值</th>
+          <th style="padding:12px;text-align:left">状态</th>
+          <th style="padding:12px;text-align:left">运单号</th>
+          <th style="padding:12px;text-align:left">提交时间</th>
+          <th style="padding:12px;text-align:left">操作</th>
+        </tr>
+      </thead>
+      <tbody id="list-body"><tr><td colspan="9" style="padding:24px;text-align:center;color:var(--muted)">加载中…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<div id="detail-mask" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:100;align-items:center;justify-content:center;padding:20px">
+  <div style="background:var(--surface);border-radius:12px;max-width:760px;width:100%;max-height:85vh;overflow:auto;padding:24px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+      <h2 style="margin:0;font-size:19px">跨境单详情</h2>
+      <button class="btn btn-ghost" id="detail-close">关闭</button>
+    </div>
+    <div id="detail-content"></div>
+  </div>
+</div>
+
+<style>
+.cb-section{margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--border)}
+.cb-section:last-child{border-bottom:0;margin-bottom:0}
+.cb-section h4{margin:0 0 10px;font-size:13px;color:var(--muted);font-weight:600;letter-spacing:.3px}
+.cb-flow{margin-left:6px}
+.cb-flow-node{position:relative;display:flex;gap:12px;padding:0 0 14px 20px;border-left:2px solid var(--border)}
+.cb-flow-node:last-child{padding-bottom:0;border-left-color:transparent}
+.cb-flow-node>span{position:absolute;left:-7px;top:3px;width:12px;height:12px;border-radius:50%;background:#b8c2cf;box-shadow:0 0 0 4px var(--surface)}
+.cb-flow-node.done>span{background:#18a66a}
+.cb-flow-node.rejected>span{background:#dc2626}
+.cb-flow-node strong{display:block;font-size:13px}
+.cb-flow-node p{margin:3px 0 0;color:var(--muted);font-size:12px}
+.cb-flow-node .cb-flow-remark{color:#b42318}
+.cb-track-list{padding:4px 0}
+.cb-track-node{position:relative;display:grid;grid-template-columns:92px 18px minmax(0,1fr);gap:12px;min-width:0;padding:6px 0 16px}
+.cb-track-node:not(:last-child):after{content:"";position:absolute;left:112px;top:22px;bottom:-2px;width:2px;background:var(--border)}
+.cb-track-node time{color:var(--muted);font-size:12px;line-height:1.35;text-align:right;white-space:nowrap}
+.cb-track-node time b,.cb-track-node time span{display:block;font-weight:400}
+.cb-track-node>i{position:relative;z-index:1;width:10px;height:10px;margin:5px auto 0;border-radius:50%;background:#c4ccd7}
+.cb-track-node:first-child>i{background:var(--primary)}
+.cb-track-node p{margin:-1px 0 0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.cb-track-node:first-child p{font-weight:600}
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const $ = (s) => document.querySelector(s);
+  const STATUS_LABELS = {
+    pending:'待审核', rejected:'审核失败', approved:'已通过', ordered:'已下单',
+    pending_pickup:'待揽收', picked:'已揽收', transit:'在途', delivering:'派送中',
+    delivered:'已签收', exception:'异常单', failed:'下单失败', cancelled:'已取消'
+  };
+
+  function esc(v){ return String(v ?? '').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+  function showToast(msg, type) {
+    const el = document.createElement('div');
+    el.textContent = msg;
+    el.style.cssText = 'position:fixed;top:24px;left:50%;transform:translateX(-50%);padding:12px 24px;border-radius:10px;background:' +
+      (type === 'ok' ? '#22c55e' : (type === 'err' ? '#dc2626' : '#f59e0b')) + ';color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.18);z-index:9999;font-size:14px;max-width:80%;text-align:center;white-space:pre-line';
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 3000);
+  }
+  function field(k, v) {
+    return `<div><span style="color:var(--muted)">${esc(k)}：</span>${esc(v ?? '—')}</div>`;
+  }
+  function section(title, body) {
+    return `<section class="cb-section"><h4>${esc(title)}</h4>${body}</section>`;
+  }
+  function fmtTime(v) { return v ? String(v).slice(0,16).replace('T',' ') : '—'; }
+
+  const state = {items: []};
+  function load() {
+    const keyword = $('#keyword').value.trim();
+    const status = $('#status-filter').value;
+    const dateFrom = $('#date-from').value;
+    const dateTo = $('#date-to').value;
+    const params = new URLSearchParams();
+    if (keyword) params.set('keyword', keyword);
+    if (status) params.set('status', status);
+    fetch('/api/cross-border?' + params.toString(), {credentials:'same-origin', cache:'no-store'})
+      .then(r => r.json()).then(data => {
+        let items = data.items || [];
+        // 日期筛选在前端按提交时间过滤（后端列表接口未含日期参数）
+        if (dateFrom) items = items.filter(o => o.created_at && o.created_at.slice(0,10) >= dateFrom);
+        if (dateTo) items = items.filter(o => o.created_at && o.created_at.slice(0,10) <= dateTo);
+        state.items = items;
+        renderList(items);
+      }).catch(() => {});
+  }
+  function renderList(items) {
+    const body = $('#list-body');
+    if (!items.length) { body.innerHTML = '<tr><td colspan="9" style="padding:24px;text-align:center;color:var(--muted)">暂无跨境单</td></tr>'; return; }
+    body.innerHTML = items.map(o => `
+      <tr style="border-top:1px solid var(--border)" data-order-id="${o.id}">
+        <td style="padding:12px">${esc(o.order_no)}</td>
+        <td style="padding:12px">${esc(o.receiver_country || o.country_code || '')}</td>
+        <td style="padding:12px">${esc(o.receiver_name)}</td>
+        <td style="padding:12px">${esc(o.item_name)}</td>
+        <td style="padding:12px">${o.declared_value ?? ''} ${esc(o.declared_value_code || '')}</td>
+        <td style="padding:12px" class="cell-status"><span style="padding:2px 8px;border-radius:10px;background:var(--primary-light);color:var(--primary)">${esc(STATUS_LABELS[o.status] || o.status_label || o.status)}</span></td>
+        <td style="padding:12px">${esc(o.courier_order_no || '—')}</td>
+        <td style="padding:12px">${esc(fmtTime(o.created_at))}</td>
+        <td style="padding:12px;white-space:nowrap">
+          <button class="btn btn-ghost btn-sm" onclick="openDetail(${o.id})">详情</button>
+          ${o.courier_order_no ? `<button class="btn btn-ghost btn-sm" onclick="refreshTrack(${o.id})" title="查询最新物流轨迹">刷新轨迹</button>` : ''}
+          ${o.can_check_dispatch ? `<button class="btn btn-secondary btn-sm" onclick="checkDispatch(${o.id}, this)">核对顺丰结果</button>`
+            : o.status === 'failed' ? `<button class="btn btn-primary btn-sm" onclick="retryOrder(${o.id}, this)">重试下单</button>` : ''}
+          ${['pending','approved','ordered'].includes(o.status) ? `<button class="btn btn-ghost btn-sm" onclick="cancelOrder(${o.id})" title="取消该跨境单">取消</button>` : ''}
+        </td>
+      </tr>`).join('');
+  }
+
+  function approvalFlow(o) {
+    const rejected = o.status === 'rejected';
+    const total = Number(o.approval_total_levels || 1);
+    const current = Number(o.approval_current_level || 1);
+    const l1Required = o.approval_level1_required !== false;
+    const node = level => {
+      const doneTime = o[`approval_level${level}_time`];
+      const userName = o[`approval_level${level}_user_name`] || `第${level}级审批人`;
+      const remark = o[`approval_level${level}_remark`];
+      const adminSkipped = String(remark || '').startsWith('[管理员跳过]');
+      const rejectedHere = rejected && current === level;
+      const skipped = level === 1 && !l1Required;
+      const stateClass = skipped ? 'done' : (rejectedHere ? 'rejected' : (doneTime ? 'done' : 'waiting'));
+      const title = skipped ? '一级审批（暂未启用）'
+        : (rejectedHere ? `第${level}级审批驳回` : (adminSkipped ? `第${level}级审批已由管理员跳过` : (doneTime ? `第${level}级审批通过` : `等待第${level}级审批`)));
+      const detail = skipped ? `已跳过` : (doneTime ? `${userName} · ${fmtTime(doneTime)}` : `指定审批人：${userName}`);
+      return `<div class="cb-flow-node ${stateClass}"><span></span><div><strong>${esc(title)}</strong><p>${esc(detail)}</p>${remark ? `<p class="cb-flow-remark">${esc(remark)}</p>` : ''}</div></div>`;
+    };
+    const approved = !rejected && o.approve_time;
+    return `<div class="cb-flow">
+      <div class="cb-flow-node done"><span></span><div><strong>发起跨境寄件申请</strong><p>${esc(o.created_by_name || '下单员工')} · ${fmtTime(o.created_at)}</p></div></div>
+      ${o.budget_rejection_reason
+        ? `<div class="cb-flow-node rejected"><span></span><div><strong>系统预算驳回</strong><p>${esc(fmtTime(o.approve_time))}</p><p class="cb-flow-remark">${esc(o.budget_rejection_reason)}</p></div></div>`
+        : node(1) + (total === 2 ? node(2) : '')}
+      ${approved && o.order_time ? `<div class="cb-flow-node done"><span></span><div><strong>已向顺丰下单</strong><p>${fmtTime(o.order_time)}</p></div></div>` : ''}
+    </div>`;
+  }
+  function trackTimeline(tracks) {
+    if (!tracks.length) return '<span style="color:var(--muted);font-size:13px">暂无物流轨迹</span>';
+    return `<div class="cb-track-list">${tracks.map(t => {
+      const when = t.time ? String(t.time).slice(0,16).replace('T',' ') : '';
+      const parts = when.split(' ');
+      return `<article class="cb-track-node"><time><b>${esc(parts[1] || '')}</b><span>${esc(parts[0] || '')}</span></time><i></i><p>${esc(t.status || '')}${t.detail ? ' · ' + esc(t.detail) : ''}</p></article>`;
+    }).join('')}</div>`;
+  }
+  window.openDetail = function (id) {
+    fetch('/api/cross-border/' + id, {credentials:'same-origin', cache:'no-store'})
+      .then(r => r.json()).then(data => {
+        const o = data.item || {};
+        const d = o.declaration || {};
+        const tracks = o.tracks || [];
+        const statusLabel = STATUS_LABELS[o.status] || o.status_label || o.status;
+
+        let html = '<div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;padding:12px 14px;background:var(--bg);border-radius:8px">' +
+          '<div style="flex:1"><div style="font-size:16px;font-weight:600">顺丰港澳台 · 跨境小件</div>' +
+          `<div style="font-size:12px;color:var(--muted);margin-top:3px">运单号 ${esc(o.courier_order_no || '待生成')} · 申请号 ${esc(o.order_no)}</div></div>` +
+          `<span style="padding:3px 10px;border-radius:10px;background:var(--primary-light);color:var(--primary);font-size:12px">${esc(statusLabel)}</span></div>`;
+
+        html += section('收件信息', `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px 18px;font-size:13px">${
+          field('收件人', o.receiver_name) + field('联系电话', o.receiver_phone) +
+          field('收件公司', o.receiver_company) +
+          field('寄往地区', d.receiver_country || o.receiver_country) + field('地区代码', d.country_code) +
+          field('城市', d.receiver_city_en || '') + field('邮编', d.receiver_postcode) +
+          `<div style="grid-column:1/-1">${field('详细地址', d.receiver_address_en || '')}</div>`
+        }</div>`);
+
+        html += section('货物与申报', `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px 18px;font-size:13px">${
+          field('物品名称', o.item_name) + field('重量(kg)', o.item_weight) +
+          field('产品类型', d.product_type) + field('货物类型', d.cargo_type) +
+          field('申报价值', `${d.declared_value ?? ''} ${d.declared_value_code || ''}`) +
+          field('备注', o.item_remark)
+        }</div>`);
+
+        html += section('费用与对账', `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px 18px;font-size:13px">${
+          field('预估运费(元)', o.freight ?? '—') + field('顺丰实际运费(元)', o.actual_freight ?? '—') +
+          field('预计送达', fmtTime(o.estimated_delivery_time)) +
+          field('费用归属', o.cost_type === 'project' ? ('项目：' + (o.project_name || '')) : ('部门：' + (o.dept_name || '')))
+        }</div>` +
+          ((o.sub_waybill_nos || []).length ? `<div style="margin-top:8px;font-size:12px;color:var(--muted)">子单号：${o.sub_waybill_nos.map(esc).join('、')}</div>` : '') +
+          `<div style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">${
+            o.courier_order_no ? `<button class="btn btn-secondary btn-sm" onclick="queryActualFreight(${o.id})">查询顺丰实际运费（对账）</button>` : ''
+          }<span style="font-size:12px;color:var(--muted)">预估运费仅供归属参考，实际费用以顺丰月结账单为准，由财务线下对账。</span></div>`);
+
+        html += section('寄件信息', `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px 18px;font-size:13px">${
+          field('寄件人', o.sender_name) + field('联系电话', o.sender_phone) +
+          field('寄件公司', o.sender_company) +
+          `<div style="grid-column:1/-1">${field('寄件地址', [o.sender_province, o.sender_city, o.sender_district, o.sender_address].filter(Boolean).join(' '))}</div>` +
+          field('下单员工', o.created_by_name || '')
+        }</div>`);
+
+        if (o.can_check_dispatch) {
+          html += section('待核对下单结果', '<p>请先查询顺丰原单。查到运单后会补登运单号。</p>' +
+            `<button type="button" class="btn btn-secondary btn-sm" onclick="checkDispatch(${o.id}, this)">核对顺丰结果</button>`);
+        } else if (o.status === 'failed' && o.dispatch_error_message) {
+          html += section('下单失败', `<div style="font-size:13px;color:#b42318">${esc(o.dispatch_error_message)}</div>` +
+            `<div style="font-size:12px;color:var(--muted);margin-top:6px">审批已通过，尚无运单号。核对失败原因后可重试原单。</div>` +
+            `<button type="button" class="btn btn-primary btn-sm" style="margin-top:10px" onclick="retryOrder(${o.id}, this)">重试本单</button>`);
+        }
+
+        html += section('审批流程', approvalFlow(o));
+        html += section('物流轨迹', `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">${
+          o.courier_order_no ? `<button class="btn btn-ghost btn-sm" onclick="refreshTrack(${o.id},true)">刷新轨迹</button>` : '<span style="font-size:12px;color:var(--muted)">生成运单号后可查询轨迹</span>'
+        }</div>${trackTimeline(tracks)}`);
+
+        $('#detail-content').innerHTML = html;
+        $('#detail-mask').style.display = 'flex';
+      }).catch(()=>{});
+  };
+
+  function postAction(url, tip, onDone) {
+    return fetch(url, {method:'POST', credentials:'same-origin'})
+      .then(r => r.json().then(d => ({ok:r.ok, d})))
+      .then(({ok, d}) => {
+        const detail = typeof d?.detail === 'string' ? d.detail : '';
+        showToast(ok ? (d?.message || tip) : (detail || d?.message || '操作失败，请稍后重试'), ok ? 'ok' : 'err');
+        if (ok && onDone) onDone();
+      })
+      .catch(() => showToast('操作失败，请稍后重试', 'err'));
+  }
+  window.refreshTrack = function (id, fromDetail) {
+    postAction('/api/cross-border/' + id + '/refresh-track', '轨迹已刷新', () => {
+      load();
+      if (fromDetail) openDetail(id);
+    });
+  };
+  window.queryActualFreight = function (id) {
+    postAction('/api/cross-border/' + id + '/query-actual-freight', '运费查询完成', () => openDetail(id));
+  };
+  window.retryOrder = async function (id, button) {
+    if (!confirm('确定重新向顺丰下单？')) return;
+    if (button) button.disabled = true;
+    try {
+      await postAction('/api/cross-border/' + id + '/retry', '顺丰已受理，请查看订单状态', load);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        if ($('#detail-mask').style.display === 'flex') openDetail(id);
+      }
+    }
+  };
+  window.checkDispatch = async function(id, button) {
+    button.disabled = true;
+    try {
+      await postAction('/api/cross-border/' + id + '/check-dispatch', '已核对顺丰结果', () => {
+        load();
+        if ($('#detail-mask').style.display === 'flex') openDetail(id);
+      });
+    } finally {
+      button.disabled = false;
+    }
+  };
+  window.cancelOrder = function (id) {
+    if (!confirm('确定取消该跨境单？')) return;
+    postAction('/api/cross-border/' + id + '/cancel', '已取消', load);
+  };
+
+  $('#detail-close').addEventListener('click', ()=> $('#detail-mask').style.display = 'none');
+  $('#detail-mask').addEventListener('click', (e)=> { if (e.target === $('#detail-mask')) $('#detail-mask').style.display = 'none'; });
+  $('#search-btn').addEventListener('click', load);
+  $('#keyword').addEventListener('keydown', (e)=> { if (e.key === 'Enter') load(); });
+  document.querySelectorAll('.status-tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.status-tab').forEach(t => {
+        t.classList.toggle('active', t === tab);
+        t.style.borderColor = t === tab ? 'var(--primary)' : '';
+      });
+      $('#status-filter').value = tab.dataset.status;
+      load();
+    });
+  });
+  $('#reset-btn').addEventListener('click', () => {
+    $('#keyword').value = '';
+    $('#status-filter').value = '';
+    $('#date-from').value = '';
+    $('#date-to').value = '';
+    document.querySelectorAll('.status-tab').forEach(t => {
+      t.classList.toggle('active', t.dataset.status === '');
+      t.style.borderColor = t.dataset.status === '' ? 'var(--primary)' : '';
+    });
+    load();
+  });
+
+  // 状态自动同步：对齐国内寄件列表（60 秒 + 页面重新可见），只读本地库
+  let statusSyncInFlight = false;
+  async function syncStatuses() {
+    if (statusSyncInFlight || document.hidden || !state.items.length) return;
+    statusSyncInFlight = true;
+    try {
+      const ids = state.items.map(o => o.id);
+      const resp = await fetch('/api/cross-border/status-snapshot?order_ids=' + encodeURIComponent(ids.join(',')), {cache:'no-store'});
+      const data = await resp.json();
+      if (resp.ok && data.ok) {
+        const map = Object.fromEntries((data.items || []).map(i => [i.id, i]));
+        let changed = false;
+        state.items.forEach(o => {
+          const s = map[o.id];
+          if (s && s.status !== o.status) {
+            o.status = s.status;
+            o.status_label = s.status_label;
+            o.courier_order_no = s.courier_order_no || o.courier_order_no;
+            changed = true;
+          }
+        });
+        if (changed) renderList(state.items);
+      }
+    } catch (e) { /* 同步失败静默，不影响手动刷新 */ }
+    finally { statusSyncInFlight = false; }
+  }
+  const syncTimer = setInterval(syncStatuses, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) syncStatuses(); });
+  window.addEventListener('beforeunload', () => clearInterval(syncTimer));
+
+  const params = new URLSearchParams(location.search);
+  const created = params.get('created');
+  if (created) {
+    const outcome = params.get('outcome');
+    const message = outcome === 'mock_ordered' ? '已自动审批并完成模拟下单。'
+      : outcome === 'ordered' ? '已自动审批并向顺丰下单。'
+      : outcome === 'dispatch_pending' ? '已自动审批，请查看订单最新下单状态。'
+      : outcome === 'rejected' ? '已驳回。' + (params.get('reason') || '请查看订单详情。')
+      : '已提交，等待人工审批。';
+    $('#created-tip').textContent = '跨境单 ' + created + ' ' + message;
+    $('#created-tip').style.display = 'block';
+    if (outcome === 'rejected') {
+      $('#created-tip').style.cssText += ';background:#fff1f0;border-color:#ffa39e;color:#b42318';
+    }
+    showToast(message, outcome === 'rejected' ? 'err' : 'ok');
+
+  }
+  load();
+})();
+</script>
+{% endblock %}

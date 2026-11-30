@@ -1,0 +1,1102 @@
+{% extends "base.html" %}
+{% block title %}跨境寄件{% endblock %}
+{% block head %}
+<script src="/static/js/address-selector.js?v=20261123a"></script>
+<style>
+#cb-form .cb-summary-spacer { height: 120px; }
+#cb-form .cb-field-feedback { display: block; margin-top: 4px; color: #b42318; font-size: 12px; line-height: 1.4; }
+#cb-form .cb-field-feedback:empty { display: none; }
+@media (max-width: 980px) {
+  #cb-form .cb-summary-spacer { display: none; }
+  #cb-form .order-summary-bar { position: static; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 10px; padding: 12px; }
+  #cb-form .summary-action { grid-column: 1 / -1; flex-wrap: wrap; }
+}
+</style>
+{% endblock %}
+{% block page_class %}page-order-wide{% endblock %}
+{% block content %}
+<div class="page-hero express-hero">
+  <div>
+    <h1>🌏 跨境寄件（港澳台）</h1>
+    <span class="region-badge">当前寄件区域：{{ region_label }}</span>
+    {% if is_mock %}<span class="region-badge" style="background:#fff7e6;color:#d46b08">模拟模式 · 不产生真实运单</span>{% else %}<span class="region-badge" style="background:#e6f7ff;color:#0958d9">正式模式 · 审批通过后向顺丰下单</span>{% endif %}
+    <p style="margin-top:8px">文件、办公用品等小件寄往中国香港 / 中国澳门 / 中国台湾 · 提交后进入审批流程</p>
+  </div>
+  <a class="btn btn-secondary" href="/cross-border-orders">📋 我的跨境单</a>
+</div>
+
+<div class="steps">
+  <div class="step active"><div class="step-dot">1</div>填写信息</div>
+  <div class="step active"><div class="step-dot">2</div>选择快递</div>
+  <div class="step"><div class="step-dot">3</div>提交审批</div>
+</div>
+
+<form id="cb-form" novalidate>
+    <!-- ========== 1. 收寄件人信息 ========== -->
+    <div class="party-grid">
+      <div class="card party-card">
+        <div class="card-title">📤 寄件人（国内）</div>
+        <div class="form-grid-2">
+          <div class="form-group"><label class="form-label">姓名<span class="req">*</span></label><input class="form-input" name="sender_name" required inputmode="text"></div>
+          <div class="form-group"><label class="form-label">联系电话<span class="req">*</span></label><input class="form-input" name="sender_phone" type="tel" required inputmode="tel" maxlength="40" placeholder="手机号或带区号的座机号码"></div>
+        </div>
+        <div id="cb-sender-address-summary" class="sender-address-box empty">
+          <button type="button" class="sender-address-picker-row" onclick="cbOpenSenderAddressModal()">
+            <span>请选择企业寄件地址{% if allow_custom_sender_address %}，或自定义填写{% endif %}</span><b>›</b>
+          </button>
+          <div class="sender-address-detail"><span>地址名称</span><strong id="cb-sender-address-name"></strong></div>
+          <div class="sender-address-detail"><span>公司名称</span><strong id="cb-sender-company-preview"></strong></div>
+          <div class="sender-address-detail"><span>省　　市</span><strong id="cb-sender-region-preview"></strong></div>
+          <div class="sender-address-detail"><span>详细地址</span><strong id="cb-sender-detail-preview"></strong></div>
+        </div>
+        <div id="cb-sender-custom-fields" style="display:none">
+          <button type="button" class="sender-address-picker-row custom-picker" onclick="cbOpenSenderAddressModal()">
+            <span>请选择企业寄件地址{% if allow_custom_sender_address %}，或自定义填写{% endif %}</span><b>›</b>
+          </button>
+          <div class="form-group"><label class="form-label">公司名称</label><input class="form-input" name="sender_company"></div>
+          <div class="form-grid-3">
+            <div class="form-group"><label class="form-label">省<span class="req">*</span></label><select class="address-cascade-select" name="sender_province" id="sender-province-list" data-searchable data-placeholder="选择省份" required></select></div>
+            <div class="form-group"><label class="form-label">市<span class="req">*</span></label><select class="address-cascade-select" name="sender_city" id="sender-city-list" data-searchable data-placeholder="选择城市" required></select></div>
+            <div class="form-group"><label class="form-label">区/县<span class="req">*</span></label><select class="address-cascade-select" name="sender_district" id="sender-district-list" data-searchable data-placeholder="选择区县" required></select></div>
+          </div>
+          <div class="form-group"><label class="form-label">详细地址<span class="req">*</span></label><input class="form-input" name="sender_address" required placeholder="请填写到街道、园区、楼栋、门牌"></div>
+        </div>
+        <div class="inline-address-parser">
+          <label class="form-label">智能地址识别</label>
+          <div class="inline-address-parser-row">
+            <textarea id="cb-sender-parse-input" class="form-input" rows="2" placeholder="粘贴姓名、电话和地址，可用逗号或空格分隔"></textarea>
+            <button type="button" class="btn btn-primary" onclick="cbDoParseAddress(this)">智能识别</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card party-card">
+        <div class="card-title">
+          <span>📥 收件人（港澳台）</span>
+          <span style="margin-left:auto"><button type="button" class="address-link" onclick="cbFillReceiverFromAddress()">从地址簿选取</button></span>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-group"><label class="form-label">寄往地区<span class="req">*</span></label>
+            <select class="form-select" name="country_code" id="country_code" required>
+              <option value="">-- 请选择 --</option>
+              <option value="HK">中国香港</option>
+              <option value="MO">中国澳门</option>
+              <option value="TW">中国台湾</option>
+            </select>
+          </div>
+          <div class="form-group"><label class="form-label">收件人<span class="req">*</span></label><input class="form-input" name="receiver_name" required></div>
+          <div class="form-group"><label class="form-label">联系电话<span class="req">*</span></label><input class="form-input" name="receiver_phone" type="tel" inputmode="tel" maxlength="40" required placeholder="当地号码；异地号码请加国际区号"></div>
+          <div class="form-group"><label class="form-label">公司（选填）</label><input class="form-input" name="receiver_company"></div>
+          <div class="form-group"><label class="form-label">地区 / 城市*</label><input class="form-input" name="receiver_city" required placeholder="如：香港岛、九龙、台北"></div>
+          <div class="form-group"><label class="form-label">邮编（选填）</label><input class="form-input" name="receiver_postcode"></div>
+          <div class="form-group" style="grid-column:1/-1"><label class="form-label">详细地址<span class="req">*</span></label><input class="form-input" name="receiver_address" required placeholder="街道、门牌、楼栋、楼层及房号，可用中文或英文"></div>
+          {# 收件人省市区级联占位，避免地址组件 bind 报错 #}
+          <select name="receiver_province" style="display:none" tabindex="-1"><option value=""></option></select>
+          <select name="receiver_district" style="display:none" tabindex="-1"><option value=""></option></select>
+        </div>
+      </div>
+    </div>
+
+    <!-- ========== 2. 货物信息 ========== -->
+    <div class="card">
+      <div class="card-title">📦 货物信息</div>
+      <div class="form-group">
+        <label class="form-label">📝 寄件原因<span class="req">*</span></label>
+        <input class="form-input" name="shipping_reason" required placeholder="例：合同文件寄给香港客户 / 样品寄往台湾供应商">
+      </div>
+      <div class="form-grid-2">
+        <div class="form-group"><label class="form-label">物品名称<span class="req">*</span></label><input class="form-input" name="item_name" required placeholder="如：文件、办公用品"></div>
+        <div class="form-group"><label class="form-label">预估重量(kg)<span class="req">*</span></label><input class="form-input" name="item_weight" type="number" step="0.01" min="0.01" required></div>
+        <div class="form-group"><label class="form-label">包裹数</label><input class="form-input" name="parcel_count" type="number" min="1" max="307" value="1"></div>
+        <div class="form-group"><label class="form-label">体积（长×宽×高，选填）</label><button type="button" id="cb-volume-trigger" class="volume-trigger" onclick="cbOpenVolumeModal()">选填；填写后预估费用更准确</button></div>
+        <input type="hidden" name="item_volume" id="cb-item-volume" value="">
+        <div class="form-group"><label class="form-label" for="cb-declared-value">申报价值（人民币）*</label><input class="form-input" id="cb-declared-value" name="declared_value" type="number" step="0.01" min="0.01" required aria-describedby="cb-declared-hint" placeholder="按物品实际价值填写"><small id="cb-declared-hint" class="pickup-time-note">填写本单全部物品的实际总价值，单位为元。运费和保价费另计。</small></div>
+        <div class="form-group"><label class="form-label">预估运费(元)（选填）</label><input class="form-input" name="estimated_freight" type="number" step="0.01" min="0" placeholder="自动试算或手工填写"></div>
+        <div class="form-group" style="grid-column:1/-1"><label class="form-label">备注（选填）</label><input class="form-input" name="item_remark"></div>
+        <div class="insurance-panel" id="cb-insurance-panel" style="grid-column:1/-1">
+          <label class="insurance-toggle">
+            <input type="checkbox" id="cb-insurance-enabled" onchange="cbToggleInsurance()">
+            <span><strong>需要保价</strong><small id="cb-insurance-note">贵重物品建议按可证明的实际价值足额保价；保价费以顺丰账单为准</small></span>
+          </label>
+          <div id="cb-insurance-fields" class="insurance-fields" hidden>
+            <label class="form-label" for="cb-insurance-amount">物品保价金额（元）<span class="req">*</span></label>
+            <input class="form-input" id="cb-insurance-amount" name="insurance_value" type="number" min="0.01" step="0.01" disabled placeholder="请输入物品实际价值" oninput="cbUpdateInsuranceEstimate()">
+            <div id="cb-insurance-estimate" class="insurance-estimate">填写金额后显示预计保价费</div>
+          </div>
+        </div>
+        <div style="grid-column:1/-1;padding:10px 12px;background:var(--bg);border-radius:8px;font-size:12px;color:var(--muted)">运费为顺丰时效价格查询的预估金额，仅供费用归属参考，可手工修改；实际费用以顺丰月结账单为准，由财务线下对账。</div>
+        <input type="hidden" name="declared_value_code" value="CNY">
+        <input type="hidden" name="receiver_country" id="receiver_country" value="">
+        <input type="hidden" name="receiver_state" value="">
+        <input type="hidden" name="cargo_type" value="1">
+        <input type="hidden" name="customs_type" value="agent_declear">
+        <input type="hidden" name="tax_contain_type" value="2">
+        <input type="hidden" name="settlement_type_code" value="2">
+        <input type="hidden" name="receiver_type" value="2">
+      </div>
+    </div>
+
+    <!-- ========== 3. 上门时间 ========== -->
+    <div class="card">
+      <div class="card-title">🕐 上门时间<span class="req">*</span></div>
+      <input type="hidden" name="pickup_time_mode" id="cb-pickup-time-mode" value="immediate">
+      <input type="hidden" name="pickup_start_time" id="cb-pickup-start-time">
+      <input type="hidden" name="pickup_end_time" id="cb-pickup-end-time">
+      <div class="pickup-day-grid">
+        <button type="button" id="cb-pickup-immediate" class="pickup-choice selected" onclick="cbSelectImmediatePickup()">立即上门</button>
+        <button type="button" class="pickup-choice pickup-day" data-day-offset="0" onclick="cbSelectPickupDay(0)"><strong>今天</strong><span></span></button>
+        <button type="button" class="pickup-choice pickup-day" data-day-offset="1" onclick="cbSelectPickupDay(1)"><strong>明天</strong><span></span></button>
+        <button type="button" class="pickup-choice pickup-day" data-day-offset="2" onclick="cbSelectPickupDay(2)"><strong>后天</strong><span></span></button>
+      </div>
+      <div id="cb-pickup-slot-panel" class="pickup-slot-panel" hidden>
+        <div class="pickup-slot-grid" id="cb-pickup-slot-grid">
+          <button type="button" data-start="8" data-end="10">08:00–10:00</button>
+          <button type="button" data-start="10" data-end="12">10:00–12:00</button>
+          <button type="button" data-start="12" data-end="14">12:00–14:00</button>
+          <button type="button" data-start="14" data-end="16">14:00–16:00</button>
+          <button type="button" data-start="16" data-end="18">16:00–18:00</button>
+          <button type="button" data-start="18" data-end="20">18:00–20:00</button>
+        </div>
+      </div>
+      <div id="cb-pickup-time-note" class="pickup-time-note">“立即上门”不指定时间，具体接单时间由顺丰当地网点安排。</div>
+    </div>
+
+    <!-- ========== 4. 快递方式 ========== -->
+    <div class="card">
+      <div class="card-title service-card-title">
+        <span>🚚 快递方式</span>
+        <button type="button" id="quote-btn" class="quote-refresh-btn" onclick="refreshCrossBorderQuotes()" title="使用当前收寄地址与重量重新查询运费和时效">↻ 刷新运费和时效</button>
+      </div>
+      <input type="hidden" name="product_type" id="product_type" value="2">
+      <div class="recommendation-reason"><b>系统默认推荐：顺丰标快</b>。您也可以点击下方卡片自行选择其他快递产品。</div>
+      <div id="cb-service-picker">
+        <div style="font-size:13px;color:var(--muted)">填写完整收寄地址与重量后自动试算运费和时效。</div>
+      </div>
+      <div id="quote-status" role="status" style="margin-top:10px;font-size:12px;color:var(--muted)">填写完整收寄地址与重量后自动试算</div>
+    </div>
+
+    <!-- ========== 5. 费用归属 ========== -->
+    {% with cross_border_cost=true %}
+      {% include "shipping_cost_assignment.html" %}
+    {% endwith %}
+
+    <div class="cb-summary-spacer" aria-hidden="true"></div>
+
+    <div class="order-summary-bar" aria-label="订单费用汇总">
+      <div class="summary-fees" aria-live="polite">
+        <div><span>预估运费</span><strong id="cb-summary-freight">--</strong><em>元</em></div>
+        <div><span>预估保价费</span><strong id="cb-summary-insurance">0.00</strong><em>元</em></div>
+      </div>
+      <div class="summary-total"><span>预估总价</span><strong id="cb-summary-total">--</strong><em>元</em></div>
+      <div class="summary-action">
+        <div id="submit-error" class="cb-submit-feedback" role="alert" aria-live="assertive" style="display:none"></div>
+        <small>{% if automatic_approval_demo %}本地演示，审批通过后模拟下单。{% endif %}无当前期预算或费用超出余额时自动驳回。无法核验时转人工审批。</small>
+        {% if local_admin_required and request.state.local_admin_switch %}<button id="inline-admin-unlock" type="button" class="btn btn-primary">解锁管理员后提交</button>{% endif %}
+        <button type="submit" class="btn btn-primary" id="submit-btn" {% if local_admin_required %}hidden disabled{% endif %}>提交跨境单审批</button>
+      </div>
+    </div>
+
+    <details id="cb-api-inspector" style="display:none;margin-top:18px;border:1px solid var(--border);border-radius:8px;padding:10px 14px;background:var(--bg)">
+      <summary style="cursor:pointer;font-size:13px">查看顺丰 API 请求（联调检查）</summary>
+      <div style="font-size:12px;color:var(--muted);margin:10px 0">这里展示表单生成的签名请求结构，不会发送给顺丰。时效价格查询会自动发送；预下单在提交审批前发送；正式下单在审批通过后发送。</div>
+      <div id="cb-api-status" style="font-size:12px;margin-bottom:8px"></div>
+      <div id="cb-api-tabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px"></div>
+      <pre id="cb-api-code" style="font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:320px;overflow:auto;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px"></pre>
+    </details>
+  </form>
+</div>
+
+<!-- 企业寄件地址选择 Modal（与国内寄件版块一致） -->
+<div id="cb-sender-address-modal" class="sender-address-modal" style="display:none">
+  <div class="modal-backdrop" onclick="cbCloseSenderAddressModal()"></div>
+  <div class="sender-address-dialog">
+    <div class="sender-address-dialog-head">
+      <h3>选择寄件地址</h3>
+      <button type="button" class="sender-address-close" onclick="cbCloseSenderAddressModal()">×</button>
+    </div>
+    <div style="padding:12px 18px;border-bottom:1px solid var(--border)">
+      <input id="cb-sender-address-search" type="search" placeholder="输入地址名称、公司或地址快速查找" oninput="cbFilterSenderAddressChoices()" style="width:100%;box-sizing:border-box">
+    </div>
+    <div class="sender-address-table">
+      <div class="sender-address-table-head">
+        <span>地址名称</span><span>详细地址</span><span>公司名称</span>
+      </div>
+      {% for address in sender_address_items %}
+      <button type="button" class="sender-address-option" data-address-id="{{ address.id }}" onclick="cbSelectSenderAddress('{{ address.id }}')">
+        <span><i class="address-radio"></i>{{ address.name }}</span>
+        <span>{{ address.province }}{{ address.city }}{{ address.district }}<br>{{ address.detail }}</span>
+        <span>{{ address.company or '—' }}</span>
+      </button>
+      {% endfor %}
+      {% if allow_custom_sender_address %}
+      <button type="button" class="sender-address-option" data-address-id="custom" onclick="cbSelectSenderAddress('custom')">
+        <span><i class="address-radio"></i>自定义填写</span>
+        <span>自行填写省、市、区和详细地址</span>
+        <span>公司名称可选填</span>
+      </button>
+      {% endif %}
+      {% if not sender_address_items and not allow_custom_sender_address %}
+      <div style="padding:24px;text-align:center;color:var(--muted)">当前区域尚未配置企业寄件地址，请联系管理员。</div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<!-- 收件人个人地址簿 Modal（与国内寄件版块一致，带入港澳台收件人） -->
+<div id="cb-receiver-address-modal" class="sender-address-modal" style="display:none">
+  <div class="modal-backdrop" onclick="cbCloseReceiverAddressModal()"></div>
+  <div class="sender-address-dialog">
+    <div class="sender-address-dialog-head"><h3>从个人地址簿选取</h3><button type="button" class="sender-address-close" onclick="cbCloseReceiverAddressModal()">×</button></div>
+    <div style="padding:12px 18px;border-bottom:1px solid var(--border)"><input id="cb-receiver-address-search" type="search" placeholder="输入姓名、电话、公司或地址快速查找" oninput="cbRenderReceiverAddressChoices()" style="width:100%;box-sizing:border-box"></div>
+    <div id="cb-receiver-address-choices" class="sender-address-table"></div>
+  </div>
+</div>
+
+<!-- 预估体积（长宽高）Modal（与国内寄件版块一致） -->
+<div id="cb-volume-modal" class="volume-modal" style="display:none">
+  <div class="modal-backdrop" onclick="cbCloseVolumeModal()"></div>
+  <div class="volume-dialog">
+    <div class="volume-dialog-head"><h3>预估体积</h3><button type="button" onclick="cbCloseVolumeModal()">×</button></div>
+    <div class="volume-dialog-body">
+      <div class="dimension-grid">
+        <label><input id="cb-volume-length" type="number" min="1" step="1" placeholder="长" oninput="cbCalculateVolume()"><span>cm</span></label>
+        <b>×</b>
+        <label><input id="cb-volume-width" type="number" min="1" step="1" placeholder="宽" oninput="cbCalculateVolume()"><span>cm</span></label>
+        <b>×</b>
+        <label><input id="cb-volume-height" type="number" min="1" step="1" placeholder="高" oninput="cbCalculateVolume()"><span>cm</span></label>
+      </div>
+      <div class="volume-total"><span>总体积</span><div><input id="cb-volume-total" readonly><em>立方米</em></div></div>
+    </div>
+    <div class="volume-dialog-actions"><button type="button" class="btn btn-ghost" onclick="cbCloseVolumeModal()">取消</button><button type="button" class="btn btn-primary" onclick="cbConfirmVolume()">确定</button></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/shipping-cost-options.js?v=4"></script>
+<script>
+(function () {
+  const form = document.getElementById('cb-form');
+  const crossBorderRegion = {{ region_code|tojson }};
+  const countryLabels = {HK:'中国香港', MO:'中国澳门', TW:'中国台湾'};
+
+  // ---- 企业寄件地址选择（与国内寄件版块一致）----
+  const SENDER_ADDRESSES = Object.fromEntries(
+    {{ sender_address_items|tojson }}.map(a => [String(a.id), a])
+  );
+  const summary = document.getElementById('cb-sender-address-summary');
+  const customFields = document.getElementById('cb-sender-custom-fields');
+  let customSenderMode = false;
+  window.cbOpenSenderAddressModal = function () {
+    document.getElementById('cb-sender-address-search').value = '';
+    cbFilterSenderAddressChoices();
+    document.getElementById('cb-sender-address-modal').style.display = 'flex';
+    document.body.style.overflow = 'hidden';
+  };
+  window.cbCloseSenderAddressModal = function () {
+    document.getElementById('cb-sender-address-modal').style.display = 'none';
+    document.body.style.overflow = '';
+  };
+  window.cbFilterSenderAddressChoices = function () {
+    const kw = document.getElementById('cb-sender-address-search').value.trim().toLowerCase();
+    document.querySelectorAll('#cb-sender-address-modal .sender-address-option').forEach(opt => {
+      opt.style.display = !kw || opt.textContent.toLowerCase().includes(kw) ? 'grid' : 'none';
+    });
+  };
+  window.cbSelectSenderAddress = async function (id) {
+    document.querySelectorAll('#cb-sender-address-modal .sender-address-option').forEach(
+      opt => opt.classList.toggle('selected', opt.dataset.addressId === id)
+    );
+    if (id === 'custom') {
+      customSenderMode = true;
+      form.elements.sender_company.value = '';
+      if (window.setAddressSelection) await window.setAddressSelection('sender', '', '', '');
+      form.elements.sender_address.value = '';
+      summary.style.display = 'none';
+      customFields.style.display = 'block';
+      cbCloseSenderAddressModal();
+      form.elements.sender_company.focus();
+      refreshValidation();
+      scheduleCrossBorderQuotes();
+      return;
+    }
+    const address = SENDER_ADDRESSES[id];
+    if (!address) return;
+    customSenderMode = false;
+    form.elements.sender_company.value = address.company || '';
+    if (window.setAddressSelection) {
+      await window.setAddressSelection('sender', address.province, address.city, address.district);
+    }
+    form.elements.sender_address.value = address.detail || '';
+    document.getElementById('cb-sender-address-name').textContent = address.name;
+    document.getElementById('cb-sender-company-preview').textContent = address.company || '—';
+    document.getElementById('cb-sender-region-preview').textContent =
+      (address.province || '') + ' / ' + (address.city || '') + ' / ' + (address.district || '');
+    document.getElementById('cb-sender-detail-preview').textContent = address.detail || '';
+    summary.style.display = 'grid';
+    summary.classList.remove('empty');
+    customFields.style.display = 'none';
+    cbCloseSenderAddressModal();
+    refreshValidation();
+    refreshCrossBorderQuotes();
+  };
+
+  // ---- 统一校验（对齐国内寄件版块：字段高亮 + 错误汇总 + 滚动聚焦）----
+  const FIELD_LABELS = {
+    sender_name:'寄件人姓名', sender_phone:'寄件人电话', sender_province:'寄件省份',
+    sender_city:'寄件城市', sender_district:'寄件区县', sender_address:'寄件详细地址',
+    country_code:'寄往地区', receiver_name:'收件人', receiver_phone:'收件人电话',
+    receiver_city:'收件城市', receiver_address:'收件详细地址', shipping_reason:'寄件原因',
+    item_name:'物品名称', item_weight:'预估重量', insurance_value:'保价金额',
+    declared_value:'申报价值', declared_value_code:'申报币别', parcel_count:'包裹数',
+    dept_name:'费用归属部门', dept_code:'费用归属部门', project_name:'费用归属项目', project_code:'费用归属项目'
+  };
+  const reviewedFields = new Set();
+  const fieldFeedback = new Map();
+  const serverFieldErrors = new Map();
+  let showValidationSummary = false;
+  const validationTarget = name => {
+    if (name === 'sender_address_selection') return summary.querySelector('button');
+    if (name === 'dept_code') name = 'dept_name';
+    if (name === 'project_code') name = 'project_name';
+    if (name === 'dept_name') return document.querySelector('#cost-dept-box .search-select-input');
+    if (name === 'project_name') return document.querySelector('#cost-proj-box .search-select-input');
+    const field = form.elements[name];
+    return field?.parentElement.querySelector('.search-select-input') || field || null;
+  };
+  function collectChecks() {
+    const checks = [];
+    const value = name => String(form.elements[name]?.value || '').trim();
+    const add = (name, valid, reason, target) => {
+      const field = form.elements[name];
+      const stepMismatch = field?.validity?.stepMismatch;
+      const savedError = serverFieldErrors.get(name);
+      const serverError = savedError?.value === field?.value ? savedError?.message : null;
+      checks.push({name, valid: Boolean(valid) && !stepMismatch && !serverError,
+        reason: serverError || (stepMismatch && valid ? `${FIELD_LABELS[name]}最多填两位小数` : (reason || `请填写${FIELD_LABELS[name]}`)),
+        target: target || validationTarget(name)});
+    };
+    const validPhone = name => {
+      const number = value(name).normalize('NFKC');
+      const digits = number.replace(/[^0-9]/g, '');
+      return /^\+?[0-9 .()\-]+$/.test(number) && digits.length >= 7 && digits.length <= 17;
+    };
+    add('sender_name', value('sender_name'));
+    add('sender_phone', validPhone('sender_phone'), '请填写有效的寄件电话，座机请带区号');
+    const senderAddrComplete = ['sender_province','sender_city','sender_district','sender_address']
+      .every(n => value(n));
+    if (customSenderMode) {
+      ['sender_province','sender_city','sender_district','sender_address'].forEach(n => add(n, value(n)));
+    } else {
+      add('sender_address_selection', senderAddrComplete, '请选择企业寄件地址');
+    }
+    add('country_code', value('country_code'), '请选择寄往地区');
+    add('receiver_name', value('receiver_name'));
+    add('receiver_phone', validPhone('receiver_phone'), '请填写有效的收件电话，异地号码请带国际区号');
+    add('receiver_city', value('receiver_city'));
+    add('receiver_address', value('receiver_address'));
+    add('shipping_reason', value('shipping_reason'));
+    add('item_name', value('item_name'));
+    add('declared_value', Number(value('declared_value')) >= 0.01, '请填写至少 0.01 元的实际申报价值');
+    const weight = Number(value('item_weight'));
+    add('item_weight', weight >= 0.01, '请填写至少 0.01 公斤的包裹重量');
+    const parcels = Number(value('parcel_count') || 1);
+    add('parcel_count', Number.isInteger(parcels) && parcels >= 1 && parcels <= 307, '包裹数须为 1 至 307 的整数');
+    if (value('pickup_time_mode') === 'appointment') {
+      add('pickup_start_time', new Date(value('pickup_start_time')).getTime() > Date.now(),
+        '请选择尚未开始的上门时段', document.querySelector('#cb-pickup-slot-grid button:not(:disabled)') || document.getElementById('cb-pickup-immediate'));
+    }
+    // 勾选保价时必须填写保价金额
+    if (document.getElementById('cb-insurance-enabled')?.checked) {
+      const insurance = Number(value('insurance_value'));
+      add('insurance_value', insurance >= 0.01, '保价金额须至少为 0.01 元');
+    }
+    add('dept_name', value('dept_code'), '请从下拉结果中选择费用归属部门');
+    const costType = document.querySelector('input[name="cost_type"]:checked')?.value;
+    if (costType === 'project') {
+      add('project_name', value('project_code'), '请从下拉结果中选择项目');
+    }
+    return checks;
+  }
+  function refreshValidation(report = false) {
+    const checks = collectChecks();
+    if (report) showValidationSummary = true;
+    const currentTargets = new Map(checks.map(check => [check.name, check.target]));
+    for (const [name, feedback] of fieldFeedback) {
+      if (currentTargets.get(name) === feedback.target) continue;
+      feedback.target.classList.remove('field-invalid');
+      feedback.target.removeAttribute('aria-invalid');
+      const descriptions = feedback.target.getAttribute('aria-describedby')?.split(/\s+/) || [];
+      feedback.target.setAttribute('aria-describedby', descriptions.filter(id => id !== feedback.hint.id).join(' '));
+      feedback.hint.remove();
+      fieldFeedback.delete(name);
+    }
+    checks.forEach(check => {
+      if (!check.target) return;
+      const show = !check.valid && (showValidationSummary || reviewedFields.has(check.name));
+      check.target.classList.toggle('field-invalid', show);
+      if (show) check.target.setAttribute('aria-invalid', 'true');
+      else check.target.removeAttribute('aria-invalid');
+      let feedback = fieldFeedback.get(check.name);
+      if (show && !feedback) {
+        const hint = document.createElement('span');
+        hint.id = `cb-feedback-${check.name}`;
+        hint.className = 'cb-field-feedback';
+        hint.setAttribute('aria-live', 'polite');
+        const anchor = check.name === 'pickup_start_time' ? document.getElementById('cb-pickup-time-note')
+          : check.target.closest('.search-select') || check.target;
+        anchor.after(hint);
+        const ids = [check.target.getAttribute('aria-describedby'), hint.id].filter(Boolean);
+        check.target.setAttribute('aria-describedby', ids.join(' '));
+        feedback = {target: check.target, hint};
+        fieldFeedback.set(check.name, feedback);
+      }
+      const message = show ? check.reason : '';
+      if (feedback && feedback.hint.textContent !== message) feedback.hint.textContent = message;
+    });
+    const invalid = checks.filter(c => !c.valid);
+    if (showValidationSummary && invalid.length) {
+      const message = `还有 ${invalid.length} 项需要补充或修正，请查看字段旁提示。`;
+      if (document.getElementById('submit-error').textContent !== message) showSubmitError('', message);
+    } else if (showValidationSummary) {
+      showValidationSummary = false;
+      clearSubmitError();
+    }
+    if (report && invalid.length) {
+      const first = invalid.find(c => c.target?.getClientRects().length);
+      first?.target?.scrollIntoView?.({behavior:'smooth', block:'center'});
+      first?.target?.focus?.({preventScroll:true});
+    }
+    return {ok: invalid.length === 0, invalid};
+  }
+  form.addEventListener('focusout', event => {
+    const picker = event.target.closest('.search-select');
+    if (picker?.contains(event.relatedTarget)) return;
+    const target = picker?.querySelector('.search-select-input') || event.target;
+    const check = collectChecks().find(item => item.target === target);
+    if (check) {
+      reviewedFields.add(check.name);
+      refreshValidation();
+    }
+  });
+  form.addEventListener('input', event => {
+    if (event.target.name === 'country_code') serverFieldErrors.delete('receiver_phone');
+    serverFieldErrors.delete(event.target.name);
+    if (reviewedFields.has(event.target.name) || showValidationSummary) refreshValidation();
+  });
+  form.addEventListener('change', event => {
+    if (event.target.matches('select') || showValidationSummary) refreshValidation();
+  });
+  function showSubmitError(title, message) {
+    const box = document.getElementById('submit-error');
+    box.textContent = (title ? title + '：' : '') + message;
+    box.style.display = 'block';
+    box.className = 'cb-submit-feedback';
+    box.setAttribute('role', 'alert');
+  }
+  function clearSubmitError() {
+    const box = document.getElementById('submit-error');
+    box.style.display = 'none';
+    box.textContent = '';
+  }
+  function showToast(msg, type) {
+    const el = document.createElement('div');
+    el.textContent = msg;
+    el.style.cssText = 'position:fixed;top:24px;left:50%;transform:translateX(-50%);padding:12px 24px;border-radius:10px;background:' +
+      (type === 'ok' ? '#22c55e' : '#f59e0b') + ';color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.18);z-index:9999;font-size:14px;max-width:80%;text-align:center;white-space:pre-line';
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 3000);
+  }
+
+  // ---- 收件人个人地址簿选取（对齐国内寄件版块）----
+  let cbReceiverAddressItems = [];
+  window.cbFillReceiverFromAddress = async function () {
+    try {
+      const r = await fetch('/api/courier/addresses?scope=personal&role=receiver', {credentials:'same-origin'});
+      const j = await r.json();
+      if (!r.ok || !j.ok) { showToast(j.detail || '地址簿读取失败', 'warn'); return; }
+      cbReceiverAddressItems = j.items || [];
+      if (!cbReceiverAddressItems.length) { showToast('个人地址簿为空，请先到「地址簿」添加收件地址', 'warn'); return; }
+      document.getElementById('cb-receiver-address-search').value = '';
+      cbRenderReceiverAddressChoices();
+      document.getElementById('cb-receiver-address-modal').style.display = 'flex';
+      document.body.style.overflow = 'hidden';
+    } catch (e) { showToast('地址簿读取失败：' + e.message, 'warn'); }
+  };
+  window.cbCloseReceiverAddressModal = function () {
+    document.getElementById('cb-receiver-address-modal').style.display = 'none';
+    document.body.style.overflow = '';
+  };
+  window.cbRenderReceiverAddressChoices = function () {
+    const keyword = document.getElementById('cb-receiver-address-search').value.trim().toLowerCase();
+    const filtered = cbReceiverAddressItems.filter(a => !keyword || [a.label,a.name,a.phone,a.company_name,a.province,a.city,a.district,a.detail].join(' ').toLowerCase().includes(keyword));
+    const box = document.getElementById('cb-receiver-address-choices');
+    if (!filtered.length) { box.innerHTML = '<div style="padding:28px;text-align:center;color:var(--muted)">没有匹配的地址</div>'; return; }
+    box.innerHTML = filtered.map(a => `<button type="button" class="sender-address-option" onclick="cbChooseReceiverAddress(${Number(a.id)})"><span><i class="address-radio"></i>${escHtml(a.label || a.name || '未命名')}</span><span>${escHtml([a.province,a.city,a.district,a.detail].filter(Boolean).join(''))}</span><span>${escHtml(a.name)} · ${escHtml(a.phone)}</span></button>`).join('');
+  };
+  window.cbChooseReceiverAddress = function (id) {
+    const a = cbReceiverAddressItems.find(item => Number(item.id) === Number(id));
+    if (!a) return;
+    // 港澳台收件人是自由文本结构：把省市区合并为“地区/城市”，详细地址照填
+    form.elements.receiver_name.value = a.name || '';
+    form.elements.receiver_phone.value = a.phone || '';
+    form.elements.receiver_company.value = a.company_name || '';
+    const region = [a.city, a.district].filter(Boolean).join('');
+    if (region) form.elements.receiver_city.value = region;
+    form.elements.receiver_address.value = a.detail || '';
+    cbCloseReceiverAddressModal();
+    refreshValidation();
+    scheduleCrossBorderQuotes();
+    showToast('已从地址簿带入收件人，请确认「寄往地区」后提交', 'ok');
+  };
+
+  // ---- 寄件人智能地址识别（对齐国内寄件版块，复用 /api/parse-recipient）----
+  window.cbDoParseAddress = async function (button) {
+    const text = document.getElementById('cb-sender-parse-input').value.trim();
+    if (!text) { showToast('请先粘贴姓名、电话和地址', 'warn'); return; }
+    button.disabled = true; button.textContent = '识别中…';
+    try {
+      const r = await fetch('/api/parse-recipient', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text})});
+      const j = await r.json();
+      if (!j.success) { showToast('未能识别有效信息，请检查后重试', 'warn'); return; }
+      if (j.name) form.elements.sender_name.value = j.name;
+      if (j.phone) form.elements.sender_phone.value = j.phone;
+      if (window.setAddressSelection) await window.setAddressSelection('sender', j.province || '', j.city || '', j.district || '');
+      if (j.address) form.elements.sender_address.value = j.address;
+      const missing = [];
+      if (!j.name) missing.push('姓名'); if (!j.phone) missing.push('手机号');
+      if (!j.province) missing.push('省'); if (!j.city) missing.push('市'); if (!j.address) missing.push('详细地址');
+      let msg = '寄件人识别成功';
+      if (missing.length) msg += '；以下字段未识别请手动补充：' + missing.join('、');
+      showToast(msg, missing.length ? 'warn' : 'ok');
+      refreshValidation();
+      scheduleCrossBorderQuotes();
+    } catch (e) { showToast('识别失败：' + e.message, 'warn'); }
+    finally { button.disabled = false; button.textContent = '智能识别'; }
+  };
+
+  // ---- 预估体积（长宽高，对齐国内寄件版块）----
+  window.cbOpenVolumeModal = function () {
+    document.getElementById('cb-volume-modal').style.display = 'flex';
+    document.body.style.overflow = 'hidden';
+  };
+  window.cbCloseVolumeModal = function () {
+    document.getElementById('cb-volume-modal').style.display = 'none';
+    document.body.style.overflow = '';
+  };
+  window.cbCalculateVolume = function () {
+    const l = parseFloat(document.getElementById('cb-volume-length').value) || 0;
+    const w = parseFloat(document.getElementById('cb-volume-width').value) || 0;
+    const h = parseFloat(document.getElementById('cb-volume-height').value) || 0;
+    if (l > 0 && w > 0 && h > 0) {
+      document.getElementById('cb-volume-total').value = ((l * w * h) / 1000000).toFixed(4);
+    } else {
+      document.getElementById('cb-volume-total').value = '';
+    }
+  };
+  window.cbConfirmVolume = function () {
+    const l = parseFloat(document.getElementById('cb-volume-length').value) || 0;
+    const w = parseFloat(document.getElementById('cb-volume-width').value) || 0;
+    const h = parseFloat(document.getElementById('cb-volume-height').value) || 0;
+    if (!(l > 0 && w > 0 && h > 0)) { showToast('请完整填写大于 0 的长、宽、高', 'warn'); return; }
+    const vol = (l * w * h) / 1000000;
+    document.getElementById('cb-item-volume').value = vol.toFixed(4);
+    const trigger = document.getElementById('cb-volume-trigger');
+    trigger.textContent = `${l} × ${w} × ${h} cm · ${vol.toFixed(3)} m³`;
+    trigger.classList.add('has-value');
+    cbCloseVolumeModal();
+    scheduleCrossBorderQuotes();
+  };
+
+  const {onCostType, onDeptChange, onProjectChange} = createShippingCostHandlers(refreshValidation);
+  let projectDirectoryState = 'idle';
+  window.onCostType = async function () {
+    onCostType();
+    if (document.getElementById('cost_type_input').value !== 'project' || projectDirectoryState !== 'idle') return;
+    projectDirectoryState = 'loading';
+    const select = document.getElementById('project-select');
+    select.replaceChildren(new Option('正在加载薪福通项目…', ''));
+    window.refreshSearchableSelect?.(select);
+    const loaded = await loadShippingCostOptions('', onDeptChange, onProjectChange, null, '/api/cross-border/projects');
+    projectDirectoryState = loaded ? 'loaded' : 'idle';
+  };
+
+  document.getElementById('country_code').addEventListener('change', function () {
+    document.getElementById('receiver_country').value = countryLabels[this.value] || '';
+  });
+
+  onCostType();
+  loadShippingCostOptions(
+    {{ (current_user_department or '')|tojson }}, onDeptChange, onProjectChange,
+    '/api/cross-border/departments', null
+  ).then(() => {
+    // 自动带入默认企业寄件地址（与国内寄件一致：优先第一个企业地址，其次自定义）
+    const addressIds = Object.keys(SENDER_ADDRESSES);
+    if (addressIds.length) {
+      cbSelectSenderAddress(addressIds[0]);
+    } else if ({{ 'true' if allow_custom_sender_address else 'false' }}) {
+      cbSelectSenderAddress('custom');
+    }
+    refreshValidation();
+  });
+  document.getElementById('dept-select').addEventListener('change', onDeptChange);
+  document.getElementById('project-select').addEventListener('change', onProjectChange);
+
+  // ---- 顺丰运费时效查询（对齐国内寄件版块：地址齐全后自动试算）----
+  let quoteToken = 0, quoteTimer = null, quoteFetched = null, quoteAbort = null;
+  const quoteFieldNames = ['sender_province','sender_city','sender_district','sender_address',
+                           'country_code','receiver_city','receiver_address','item_weight','item_volume',
+                           'pickup_start_time','pickup_end_time'];
+  let quoteAddressKey = null;
+  let autoFreight = false;
+
+  function invalidateChangedQuote() {
+    const data = new FormData(form);
+    const key = JSON.stringify(quoteFieldNames.map(name => data.get(name)));
+    if (key === quoteAddressKey) return;
+    quoteAddressKey = key;
+    ++quoteToken;
+    quoteAbort?.abort();
+    document.getElementById('quote-btn').disabled = false;
+    quoteFetched = null;
+    clearAutoFreight();
+    setQuoteStatus('地址或寄件条件已变更，等待重新试算');
+    renderCrossBorderServices();
+    cbUpdateOrderSummary();
+  }
+
+  function clearAutoFreight() {
+    if (!autoFreight) return;
+    form.elements.estimated_freight.value = '';
+    autoFreight = false;
+  }
+
+  // 跨境（港澳台）快递产品目录：与国内寄件版块的快递方式卡片同构，仅顺丰一家、三个产品。
+  const CB_PRODUCTS = [
+    { code: '2', name: '顺丰标快', tagline: '价格更优，时效稳定',
+      difference: '适合普通文件、办公用品及日常中小件，时效与费用更均衡。', default_on: true },
+    { code: '1', name: '顺丰特快', tagline: '时效优先，更快送达',
+      difference: '适合文件、电子产品及其他对送达时效要求较高的中小件。', default_on: false },
+    { code: '6', name: '顺丰即日', tagline: '当日送达，紧急寄件',
+      difference: '适合当天送达有明确要求的小件；是否可用与时效以顺丰实时返回为准。', default_on: false },
+  ];
+
+  function quoteMissingFields() {
+    const fd = new FormData(form);
+    const missing = [];
+    if (['sender_province', 'sender_city', 'sender_district', 'sender_address'].some(name => !String(fd.get(name) || '').trim())) {
+      missing.push('完整寄件地址');
+    }
+    for (const name of ['country_code', 'receiver_city', 'receiver_address']) {
+      if (!String(fd.get(name) || '').trim()) missing.push(FIELD_LABELS[name]);
+    }
+    if (!form.elements.item_weight.validity.valid) missing.push('有效的包裹重量');
+    return missing;
+  }
+  function quoteReady() { return quoteMissingFields().length === 0; }
+  function setQuoteStatus(text, color) {
+    const el = document.getElementById('quote-status');
+    el.textContent = text;
+    el.style.color = color || 'var(--muted)';
+  }
+  function scheduleCrossBorderQuotes() {
+    invalidateChangedQuote();
+    clearTimeout(quoteTimer);
+    quoteTimer = setTimeout(refreshCrossBorderQuotes, 500);
+  }
+
+  // 渲染“快递方式”卡片：报价结果与产品目录合并，展示费用/时效，点击即可选择。
+  function renderCrossBorderServices() {
+    const picker = document.getElementById('cb-service-picker');
+    const quoteMap = Object.fromEntries((quoteFetched || []).map(it => [String(it.business_type || ''), it]));
+    const selected = document.getElementById('product_type').value;
+    const cards = CB_PRODUCTS.map(p => {
+      const q = quoteMap[p.code] || {};
+      const hasQuote = quoteFetched != null;
+      const fee = q.estimated_fee;
+      const feeText = !hasQuote ? '填写地址后获取'
+        : (fee == null ? '以账单为准' : ('¥' + Number(fee).toFixed(2)));
+      const eta = !hasQuote ? '填写地址后获取'
+        : (q.estimated_delivery ? ('预计 ' + String(q.estimated_delivery).slice(0, 16).replace('T', ' ')) : '以承运商受理为准');
+      const isSelected = p.code === selected;
+      const recHtml = p.default_on ? '<span class="svc-recommended">默认</span>' : '';
+      return `<div class="svc-card${isSelected ? ' selected' : ''}" data-code="${p.code}" onclick="selectCrossBorderService('${p.code}')">
+        <div class="svc-head"><span class="svc-name">${escHtml(p.name)}</span>${recHtml}</div>
+        <div class="svc-tag">${escHtml(p.tagline)}</div>
+        <div class="svc-difference">${escHtml(p.difference)}</div>
+        <div class="svc-estimate"><div>预估费用<strong>${feeText}</strong></div><div>预计送达<strong>${escHtml(eta)}</strong></div></div>
+      </div>`;
+    }).join('');
+    picker.innerHTML = `<section class="service-company">
+      <div class="service-company-title"><span style="color:#1e293b">顺丰速运 · 港澳台小件</span><small>${quoteFetched != null ? '实时试算' : '填写地址后自动试算'}</small></div>
+      <div class="svc-cards">${cards}</div>
+    </section>`;
+  }
+
+  window.refreshCrossBorderQuotes = async function () {
+    invalidateChangedQuote();
+    const missing = quoteMissingFields();
+    if (missing.length) {
+      setQuoteStatus('试算还需填写：' + missing.join('、'));
+      quoteFetched = null;
+      renderCrossBorderServices();
+      cbUpdateOrderSummary();
+      return;
+    }
+    const token = ++quoteToken;
+    setQuoteStatus('正在查询顺丰运费和时效…', '#0958d9');
+    const btn = document.getElementById('quote-btn');
+    btn.disabled = true;
+    if (quoteAbort) quoteAbort.abort();
+    quoteAbort = new AbortController();
+    try {
+      const fd = new FormData(form);
+      const payload = {
+        debug_region_code: crossBorderRegion,
+        sender_province: fd.get('sender_province'), sender_city: fd.get('sender_city'),
+        sender_district: fd.get('sender_district'), sender_address: fd.get('sender_address'),
+        country_code: fd.get('country_code'), receiver_city: fd.get('receiver_city'),
+        receiver_address: fd.get('receiver_address'), item_name: fd.get('item_name'),
+        item_weight: parseFloat(fd.get('item_weight')),
+        item_volume: fd.get('item_volume') ? parseFloat(fd.get('item_volume')) : null,
+        parcel_count: fd.get('parcel_count') ? parseInt(fd.get('parcel_count')) : 1,
+        insurance_amount: parseFloat(fd.get('insurance_value') || 0),
+        product_type: fd.get('product_type'),
+        pickup_start_time: fd.get('pickup_start_time') || null,
+        pickup_end_time: fd.get('pickup_end_time') || null,
+      };
+      const resp = await fetch('/api/cross-border/quotes', {
+        method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(payload), signal: quoteAbort.signal
+      });
+      const data = await resp.json().catch(()=>({}));
+      if (token !== quoteToken) return;
+      if (!data.ok || !Array.isArray(data.items) || !data.items.length) {
+        setQuoteStatus('顺丰暂未返回报价，可手工填写预估运费', '#d46b08');
+        quoteFetched = [];
+        clearAutoFreight();
+        renderCrossBorderServices();
+        cbUpdateOrderSummary();
+        return;
+      }
+      quoteFetched = data.items.filter(item => item.currency === 'CNY');
+      if (autoFreight) {
+        clearAutoFreight();
+        const selected = quoteFetched.find(item => String(item.business_type) === form.elements.product_type.value);
+        if (selected?.estimated_fee != null) {
+          form.elements.estimated_freight.value = Number(selected.estimated_fee).toFixed(2);
+          autoFreight = true;
+        }
+      }
+      renderCrossBorderServices();
+      cbUpdateOrderSummary();
+      setQuoteStatus((data.is_mock ? '模拟报价 · ' : '') + '点击快递方式卡片可填入预估运费', '#389e0d');
+    } catch (e) {
+      if (token !== quoteToken) return;
+      quoteFetched = [];
+      clearAutoFreight();
+      renderCrossBorderServices();
+      cbUpdateOrderSummary();
+      setQuoteStatus('报价查询失败，可手工填写预估运费', '#cf1322');
+    } finally {
+      if (token === quoteToken) btn.disabled = false;
+    }
+  };
+  window.selectCrossBorderService = function (code) {
+    const p = CB_PRODUCTS.find(x => x.code === code);
+    if (!p) return;
+    document.getElementById('product_type').value = code;
+    clearAutoFreight();
+    const q = (quoteFetched || []).find(it => String(it.business_type || '') === code);
+    if (q && q.estimated_fee != null) {
+      form.elements['estimated_freight'].value = Number(q.estimated_fee).toFixed(2);
+      autoFreight = true;
+    }
+    renderCrossBorderServices();
+    cbUpdateOrderSummary();
+    setQuoteStatus('已选择 ' + p.name + '，预估运费可手工修改', '#389e0d');
+  };
+  function escHtml(v){ return String(v ?? '').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+  // ---- 保价（对齐国内寄件：勾选后填金额，按顺丰规则试算保价费）----
+  const cbEstimatedInsuranceFee = () => {
+    if (!document.getElementById('cb-insurance-enabled')?.checked) return 0;
+    const amount = parseFloat(document.getElementById('cb-insurance-amount')?.value || '0');
+    if (!(amount > 0)) return null;
+    // 顺丰普通物品保价规则（与国内寄件一致，最终以顺丰账单为准）
+    return amount <= 500 ? 1 : (amount <= 1000 ? 2 : amount * 0.005);
+  };
+  function cbUpdateInsuranceEstimate() {
+    const output = document.getElementById('cb-insurance-estimate');
+    const amount = parseFloat(document.getElementById('cb-insurance-amount')?.value || '0');
+    if (!(amount > 0)) {
+      if (output) output.textContent = '填写金额后显示预计保价费';
+      cbUpdateOrderSummary();
+      return;
+    }
+    const fee = cbEstimatedInsuranceFee();
+    const rule = amount <= 500 ? '500元以内按1元/票' : (amount <= 1000 ? '500至1000元按2元/票' : '按普通物品5‰试算');
+    if (output) output.textContent = '预计保价费 ¥' + fee.toFixed(2) + '（' + rule + '；以顺丰账单为准）';
+    cbUpdateOrderSummary();
+    refreshValidation();
+  }
+  window.cbToggleInsurance = function () {
+    const enabled = document.getElementById('cb-insurance-enabled').checked;
+    const panel = document.getElementById('cb-insurance-panel');
+    const fields = document.getElementById('cb-insurance-fields');
+    const input = document.getElementById('cb-insurance-amount');
+    panel.classList.toggle('selected', enabled);
+    fields.hidden = !enabled;
+    input.disabled = !enabled;
+    input.required = enabled;
+    if (!enabled) input.value = '';
+    cbUpdateInsuranceEstimate();
+    refreshValidation();
+  };
+
+  // ---- 订单费用汇总底栏（对齐国内寄件）----
+  function cbUpdateOrderSummary() {
+    const selectedCode = document.getElementById('product_type').value;
+    const q = (quoteFetched || []).find(it => String(it.business_type || '') === selectedCode);
+    const freight = q && q.estimated_fee != null ? Number(q.estimated_fee) : null;
+    // 手工填写的预估运费优先（员工可改）
+    const manual = parseFloat(form.elements['estimated_freight']?.value || '0');
+    const freightValue = manual > 0 ? manual : (Number.isFinite(freight) ? freight : null);
+    const insurance = cbEstimatedInsuranceFee();
+    const freightEl = document.getElementById('cb-summary-freight');
+    const insuranceEl = document.getElementById('cb-summary-insurance');
+    const totalEl = document.getElementById('cb-summary-total');
+    if (freightEl) freightEl.textContent = freightValue == null ? '--' : freightValue.toFixed(2);
+    if (insuranceEl) insuranceEl.textContent = insurance == null ? '--' : Number(insurance).toFixed(2);
+    if (totalEl) totalEl.textContent = (freightValue != null && insurance != null)
+      ? (freightValue + Number(insurance)).toFixed(2) : '--';
+  }
+
+  // ---- 上门时间预约（对齐国内寄件）----
+  const CB_PICKUP_WEEKDAYS = ["周日","周一","周二","周三","周四","周五","周六"];
+  let cbSelectedPickupDay = null;
+  function cbPickupDate(offset) {
+    const value = new Date(); value.setHours(0,0,0,0); value.setDate(value.getDate() + offset); return value;
+  }
+  function cbPickupDateTime(offset, hour) {
+    const value = cbPickupDate(offset); value.setHours(hour,0,0,0);
+    const pad = n => String(n).padStart(2,'0');
+    return value.getFullYear()+'-'+pad(value.getMonth()+1)+'-'+pad(value.getDate())+'T'+pad(value.getHours())+':00';
+  }
+  function cbClearPickupSelection() {
+    document.querySelectorAll('#cb-pickup-immediate,.pickup-day,#cb-pickup-slot-grid button').forEach(b => b.classList.remove('selected'));
+    document.getElementById('cb-pickup-start-time').value = '';
+    document.getElementById('cb-pickup-end-time').value = '';
+    document.querySelectorAll('#cb-pickup-slot-grid button').forEach(b => b.disabled = false);
+  }
+  function cbSetPickupNote(msg) { const el = document.getElementById('cb-pickup-time-note'); if (el) el.textContent = msg; }
+  window.cbSelectImmediatePickup = function () {
+    cbSelectedPickupDay = null;
+    cbClearPickupSelection();
+    document.getElementById('cb-pickup-time-mode').value = 'immediate';
+    document.getElementById('cb-pickup-immediate').classList.add('selected');
+    document.getElementById('cb-pickup-slot-panel').hidden = true;
+    cbSetPickupNote('“立即上门”不指定时间，具体接单时间由顺丰当地网点安排。');
+    refreshValidation();
+    scheduleCrossBorderQuotes();
+  };
+  window.cbSelectPickupDay = function (offset) {
+    cbSelectedPickupDay = offset;
+    cbClearPickupSelection();
+    document.getElementById('cb-pickup-time-mode').value = 'appointment';
+    document.querySelector('.pickup-day[data-day-offset="' + offset + '"]').classList.add('selected');
+    document.getElementById('cb-pickup-slot-panel').hidden = false;
+    const now = new Date();
+    document.querySelectorAll('#cb-pickup-slot-grid button').forEach(button => {
+      const start = new Date(cbPickupDateTime(offset, Number(button.dataset.start)));
+      button.disabled = start <= now;
+      button.onclick = () => cbSelectPickupSlot(button);
+    });
+    cbSetPickupNote(document.querySelector('#cb-pickup-slot-grid button:not(:disabled)')
+      ? '请选择一个两小时上门时间段。' : '今天已没有可选时段，请选其他日期。');
+    invalidateChangedQuote();
+  };
+  function cbSelectPickupSlot(button) {
+    if (button.disabled || cbSelectedPickupDay === null) return;
+    document.querySelectorAll('#cb-pickup-slot-grid button').forEach(b => b.classList.remove('selected'));
+    button.classList.add('selected');
+    const start = cbPickupDateTime(cbSelectedPickupDay, Number(button.dataset.start));
+    const end = cbPickupDateTime(cbSelectedPickupDay, Number(button.dataset.end));
+    document.getElementById('cb-pickup-start-time').value = start;
+    document.getElementById('cb-pickup-end-time').value = end;
+    cbSetPickupNote('已选择：' + start.slice(0,10) + ' ' + button.textContent + '，报价将按该时间试算。');
+    refreshValidation();
+    scheduleCrossBorderQuotes();
+  }
+  function cbInitPickupScheduler() {
+    const now = new Date();
+    document.querySelectorAll('.pickup-day').forEach(button => {
+      const offset = Number(button.dataset.dayOffset);
+      const date = cbPickupDate(offset);
+      button.querySelector('span').textContent = '（' + CB_PICKUP_WEEKDAYS[date.getDay()] + '）';
+      if (offset === 0) {
+        const lastStart = new Date(cbPickupDateTime(0, 18));
+        button.disabled = lastStart <= now;
+      }
+    });
+    cbSelectImmediatePickup();
+  }
+
+  // 初始渲染
+  renderCrossBorderServices();
+  cbInitPickupScheduler();
+  cbUpdateOrderSummary();
+  quoteFieldNames.forEach(name => {
+    const el = form.elements[name];
+    if (el) { el.addEventListener('input', scheduleCrossBorderQuotes); el.addEventListener('change', scheduleCrossBorderQuotes); }
+  });
+  // 预估运费手工修改时刷新费用汇总
+  const cbFreightInput = form.elements['estimated_freight'];
+  if (cbFreightInput) {
+    cbFreightInput.addEventListener('input', () => { autoFreight = false; cbUpdateOrderSummary(); });
+    cbFreightInput.addEventListener('change', cbUpdateOrderSummary);
+  }
+
+  let submission = null;
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    clearSubmitError();
+    if (!refreshValidation(true).ok || !form.reportValidity()) return;
+    const btn = document.getElementById('submit-btn');
+    if (btn.disabled) return;
+    const country = document.getElementById('country_code');
+    document.getElementById('receiver_country').value = countryLabels[country.value] || '';
+    // 标准省市区校验（与国内寄件一致），防止手填非标准地址导致顺丰下单失败
+    if (window.validateAllAddressSelectors) {
+      const addressCheck = window.validateAllAddressSelectors({includeReceiver: false});
+      if (!addressCheck.ok) { showSubmitError('地址信息有误', addressCheck.message); return; }
+    }
+    btn.disabled = true; btn.textContent = '提交中…';
+    try {
+      const data = Object.fromEntries(new FormData(form));
+      data.debug_region_code = crossBorderRegion;
+      ['item_weight','declared_value','insurance_value','estimated_freight','item_volume'].forEach(k => {
+        if (data[k] === '' || data[k] == null) delete data[k];
+        else data[k] = parseFloat(data[k]);
+      });
+      if (data.parcel_count) data.parcel_count = parseInt(data.parcel_count);
+      data.cost_type = document.querySelector('input[name="cost_type"]:checked').value;
+      // 项目费用：项目 + 该项目所属部门都要带；部门费用：只带部门，清空项目。
+      if (data.cost_type !== 'project') { data.project_code = ''; data.project_name = ''; }
+      const payload = JSON.stringify(data);
+      if (!submission || submission.payload !== payload) {
+        submission = {payload, key: crypto.randomUUID()};
+      }
+      const resp = await fetch('/api/cross-border', {
+        method:'POST', credentials:'same-origin',
+        headers:{'Content-Type':'application/json', 'Idempotency-Key': submission.key}, body: payload
+      });
+      const result = await resp.json().catch(()=>({}));
+      if (!resp.ok) {
+        if (Array.isArray(result.detail)) {
+          const checks = collectChecks();
+          for (const issue of result.detail) {
+            const name = issue.loc?.[1];
+            if (checks.some(check => check.name === name) && issue.msg) {
+              reviewedFields.add(name);
+              serverFieldErrors.set(name, {message: issue.msg, value: form.elements[name]?.value});
+            }
+          }
+          refreshValidation();
+          const name = result.detail[0]?.loc?.[1];
+          const target = name && validationTarget(name);
+          if (target?.getClientRects().length) {
+            target.setAttribute('aria-invalid', 'true');
+            target.scrollIntoView({block:'center'});
+            target.focus({preventScroll:true});
+          }
+        }
+        throw new Error(formatApiError(result.detail) || '提交失败');
+      }
+      const outcome = result.status === 'rejected' ? 'rejected' : result.auto_approved
+        ? (result.dispatch_ok ? (result.is_mock ? 'mock_ordered' : 'ordered') : 'dispatch_pending')
+        : 'pending';
+      const params = new URLSearchParams({created: result.order_no || '', outcome});
+      if (result.budget_rejection_reason) params.set('reason', result.budget_rejection_reason);
+      location.href = '/cross-border-orders?' + params;
+    } catch (error) {
+      showSubmitError('提交失败', error.message);
+      btn.disabled = false; btn.textContent = '提交跨境单审批';
+    }
+  });
+  function formatApiError(detail) {
+    if (detail == null) return '';
+    if (typeof detail !== 'string') {
+      if (Array.isArray(detail)) {
+        return detail.map(d => {
+          const name = d.loc?.[1];
+          const message = d.type === 'missing' ? '请填写' : d.type === 'greater_than' ? `须大于 ${d.ctx?.gt}` : d.msg;
+          return [FIELD_LABELS[name] || name, message].filter(Boolean).join('：');
+        }).join('；');
+      }
+      return detail.detail || detail.message || JSON.stringify(detail);
+    }
+    const names = {
+      sender_name:'寄件人姓名', sender_phone:'寄件人电话', sender_address:'寄件详细地址',
+      sender_province:'寄件省份', sender_city:'寄件城市', sender_district:'寄件区县',
+      receiver_name:'收件人', receiver_phone:'收件人电话', receiver_address:'收件详细地址',
+      country_code:'寄往地区', item_name:'物品名称', item_weight:'预估重量',
+      dept_name:'费用归属部门', project_name:'费用归属项目'
+    };
+    let msg = detail;
+    Object.entries(names).forEach(([k, v]) => { msg = msg.replace(new RegExp('\\b' + k + '\\b', 'g'), v); });
+    return msg;
+  }
+
+  // ---- 联调检查：展示顺丰 API 请求预览（URL 追加 ?api_debug=1 开启）----
+  const apiDebug = new URLSearchParams(location.search).get('api_debug') === '1';
+  if (apiDebug) {
+    const box = document.getElementById('cb-api-inspector');
+    box.style.display = '';
+    let previewTimer = null, cbPreview = [];
+    function schedulePreview(){ clearTimeout(previewTimer); previewTimer = setTimeout(refreshPreview, 800); }
+    async function refreshPreview() {
+      const status = document.getElementById('cb-api-status');
+      if (!quoteReady()) { status.textContent = '请先完整填写收寄地址、重量与联系人'; return; }
+      if (!(Number(form.elements.declared_value.value) > 0)) { status.textContent = '请填写申报价值'; return; }
+      status.textContent = '正在生成请求预览…';
+      try {
+        const fd = new FormData(form);
+        const payload = {
+          sender_name: fd.get('sender_name'), sender_phone: fd.get('sender_phone'),
+          sender_province: fd.get('sender_province'), sender_city: fd.get('sender_city'),
+          sender_district: fd.get('sender_district'), sender_address: fd.get('sender_address'),
+          country_code: fd.get('country_code'), receiver_city: fd.get('receiver_city'),
+          receiver_name: fd.get('receiver_name'), receiver_phone: fd.get('receiver_phone'),
+          receiver_address: fd.get('receiver_address'), item_name: fd.get('item_name'),
+          item_weight: parseFloat(fd.get('item_weight')), product_type: fd.get('product_type'),
+          parcel_count: parseInt(fd.get('parcel_count') || 1), item_remark: fd.get('item_remark'),
+          declared_value: Number(fd.get('declared_value')), declared_value_code: fd.get('declared_value_code'),
+        };
+        const resp = await fetch('/api/cross-border/request-preview', {
+          method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify(payload)
+        });
+        const data = await resp.json().catch(()=>({}));
+        if (!data.ok) { status.textContent = data.detail || '预览生成失败'; return; }
+        cbPreview = data.requests || [];
+        status.textContent = data.is_mock ? '模拟模式：签名结构基于当前配置生成，凭证可能留空' : '已按正式配置生成签名请求结构';
+        const tabs = document.getElementById('cb-api-tabs');
+        tabs.innerHTML = cbPreview.map((r,i)=>`<button type="button" class="btn btn-ghost btn-sm" data-pi="${i}">${escHtml(r.title||r.key)}</button>`).join('');
+        tabs.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>renderPreviewItem(parseInt(b.dataset.pi))));
+        if (cbPreview.length) renderPreviewItem(0);
+      } catch (e) { status.textContent = '预览生成失败：' + e.message; }
+    }
+    function renderPreviewItem(i) {
+      const r = cbPreview[i]; if (!r) return;
+      document.getElementById('cb-api-code').textContent =
+        'POST ' + (r.url||'') + '\nContent-Type: ' + (r.contentType||'') + '\n\n' +
+        JSON.stringify(r.form || r, null, 2);
+    }
+    form.addEventListener('input', schedulePreview);
+    form.addEventListener('change', schedulePreview);
+    window.addEventListener('load', refreshPreview);
+  }
+})();
+</script>
+{% endblock %}
