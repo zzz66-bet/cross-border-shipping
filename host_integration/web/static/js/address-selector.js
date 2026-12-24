@@ -120,6 +120,7 @@
       divisions = data;
       bind("sender");
       bind("receiver");
+      return divisions;
     })
     .catch(error => {
       console.error("行政区划数据加载失败", error);

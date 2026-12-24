@@ -1,9 +1,9 @@
-async function loadShippingCostOptions(currentDepartment, onDeptChange, onProjectChange, departmentUrl = '/api/departments', projectUrl = '/api/projects?sort=recent') {
+async function loadShippingCostOptions(currentDepartment, onDeptChange, onProjectChange, departmentUrl = '/api/departments', projectUrl = '/api/cross-border/projects') {
   const usesXftDepartments = departmentUrl === '/api/cross-border/departments';
   try {
     const [dr, pr] = await Promise.all([
       departmentUrl && fetch(departmentUrl).then(r => r.ok ? r.json() : null).catch(() => null),
-      projectUrl && fetch(projectUrl).then(r => r.ok ? r.json() : null).catch(() => null)
+      projectUrl && fetch(projectUrl, {cache: 'no-store'}).then(r => r.ok ? r.json() : null).catch(() => null)
     ]);
     const depts = Array.isArray(dr) ? dr : (dr?.departments || dr?.items || []);
     const projs = Array.isArray(pr) ? pr : (pr?.projects || pr?.items || []);
@@ -32,8 +32,10 @@ async function loadShippingCostOptions(currentDepartment, onDeptChange, onProjec
       window.refreshSearchableSelect?.(ds);
     }
     if (ps && projectUrl) {
+      const previous = ps.value;
       const placeholder = !pr ? '项目加载失败，请刷新重试'
-        : ps.dataset.xftProjects && !projs.length ? '薪福通暂无当前期项目' : '请选择项目';
+        : ps.dataset.xftProjects && !pr.synced_at && !projs.length ? '项目尚未同步，请联系管理员'
+        : !projs.length ? '暂无可选项目' : '请选择项目';
       ps.replaceChildren(new Option(placeholder, ''));
       projs.forEach(p => {
         const code=String(p.code || p.project_code || p.id || '');
@@ -44,6 +46,7 @@ async function loadShippingCostOptions(currentDepartment, onDeptChange, onProjec
         option.dataset.deptCode=deptCode; option.dataset.deptName=deptName;
         ps.add(option);
       });
+      if ([...ps.options].some(option => option.value === previous)) ps.value = previous;
       onProjectChange();
       window.refreshSearchableSelect?.(ps);
     }

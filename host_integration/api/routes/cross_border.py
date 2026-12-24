@@ -6,7 +6,7 @@
 import json
 import hashlib
 from threading import Lock
-from time import monotonic
+from tempfile import NamedTemporaryFile
 from decimal import Decimal, ROUND_HALF_UP
 import uuid
 import datetime as dt
@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from database.connection import get_db
 from api.auth_middleware import require_local_cross_border_admin
 from database import models
-from utils.approval_policy import approve_level, assign_approval, reject_level
+from utils.approval_policy import approve_level, assign_approval, reject_level, requires_manual_approval
 from utils.approval_notifications import (
     queue_approval_notification, queue_approval_progress_notification,
     queue_approval_result_notification,
@@ -40,9 +40,9 @@ COURIER_TYPE = "INTL_SF"
 XFT_ORG_PREFIX = "XFT:"
 DEPARTMENT_BUDGET_PRESET = "departmentExpressDelivery"
 PROJECT_BUDGET_PRESET = "projectExpressDelivery"
-PROJECT_DIRECTORY_TTL_SECONDS = 300
 _project_directory_lock = Lock()
-_project_directory = (0.0, ())
+_project_directory_progress = {"status": "idle"}
+PROJECT_DIRECTORY_PATH = Path(__file__).resolve().parents[2] / ".runtime" / "shipping-projects.json"
 
 
 def _request_auth_enabled(request: Request) -> bool:
@@ -212,6 +212,8 @@ def cross_border_options(db: Session = Depends(get_db)):
 class CrossBorderBudgetQuery(BaseModel):
     cost_type: Literal["department", "project"]
     cost_code: str = Field(min_length=1, max_length=50)
+    source_dept_code: str | None = None
+    source_dept_name: str | None = None
 
 
 def _xft_client():
@@ -227,20 +229,87 @@ def _xft_client():
 
 
 @router.get("/departments")
-def cross_border_departments():
-    return _xft_directory("dept", DEPARTMENT_BUDGET_PRESET, "部门")
+def cross_border_departments(db: Session = Depends(get_db)):
+    from collections import Counter
+
+    from api.shipping_budget_rules import active_rules, ancestors, matching_rules
+    from utils.department_paths import build_department_path_map
+
+    rules = active_rules(db)
+    items = _xft_directory("dept", DEPARTMENT_BUDGET_PRESET, "部门")["items"]
+    names = Counter(item["dept_name"] for item in items)
+    departments = db.query(models.Department).all()
+    by_id = {item.id: item for item in departments}
+    paths = build_department_path_map(departments)
+    local_names = Counter(item.dept_name for item in departments if item.enabled)
+    mapped = []
+    for item in departments:
+        if not item.enabled:
+            continue
+        chain = ancestors(item, by_id)
+        if matching_rules(rules, chain) or any(
+            names[paths[parent.id]] == 1 or (names[parent.dept_name] == 1 and local_names[parent.dept_name] == 1)
+            for parent in chain[1:] if parent.enabled
+        ):
+            mapped.append({"dept_code": item.dept_code, "dept_name": paths[item.id], "label": paths[item.id]})
+    return {"items": mapped + items}
 
 
 @router.get("/projects")
 def cross_border_projects():
-    global _project_directory
+    try:
+        return json.loads(PROJECT_DIRECTORY_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"items": [], "synced_at": None}
 
-    with _project_directory_lock:
-        expires_at, items = _project_directory
-        if monotonic() >= expires_at:
-            items = _xft_directory("project", PROJECT_BUDGET_PRESET, "项目")["items"]
-            _project_directory = (monotonic() + PROJECT_DIRECTORY_TTL_SECONDS, items)
-        return {"items": items}
+
+def refresh_shipping_projects():
+    _start_shipping_project_refresh()
+    return _complete_shipping_project_refresh()
+
+
+def _start_shipping_project_refresh():
+    global _project_directory_progress
+
+    if not _project_directory_lock.acquire(blocking=False):
+        raise HTTPException(409, "项目正在同步，请稍后查看。")
+    _project_directory_progress = {"status": "running", "message": "正在同步薪福通项目…"}
+
+
+def start_shipping_project_refresh(background_tasks: BackgroundTasks):
+    _start_shipping_project_refresh()
+    background_tasks.add_task(_complete_shipping_project_refresh, False)
+
+
+def shipping_project_refresh_status():
+    snapshot = cross_border_projects()
+    return {**_project_directory_progress, "synced_at": snapshot["synced_at"], "count": len(snapshot["items"])}
+
+
+def _complete_shipping_project_refresh(raise_on_error=True):
+    global _project_directory_progress
+
+    try:
+        snapshot = _xft_directory("project", PROJECT_BUDGET_PRESET, "项目")
+        snapshot["synced_at"] = models.china_now().isoformat()
+        PROJECT_DIRECTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=PROJECT_DIRECTORY_PATH.parent,
+                                delete=False) as stream:
+            path = Path(stream.name)
+            json.dump(snapshot, stream, ensure_ascii=False)
+        try:
+            path.replace(PROJECT_DIRECTORY_PATH)
+        finally:
+            path.unlink(missing_ok=True)
+        _project_directory_progress = {"status": "done"}
+        return snapshot
+    except Exception as error:
+        detail = error.detail if isinstance(error, HTTPException) else "项目同步失败，请稍后重试。"
+        _project_directory_progress = {"status": "failed", "message": detail}
+        if raise_on_error:
+            raise
+    finally:
+        _project_directory_lock.release()
 
 
 def _xft_directory(key, preset, label):
@@ -271,9 +340,15 @@ def _xft_directory(key, preset, label):
 
 
 def _lookup_budget(body: CrossBorderBudgetQuery, db: Session):
+    from api.shipping_budget_rules import active_rules, ancestors, matching_rules
+    from utils.department_paths import build_department_path_map
     from xft_budget.xft_budget_query import BASE_DIR, query_budget
 
     code = body.cost_code.strip()
+    query_kind = body.cost_type
+    rule = None
+    query_override = None
+    fallback_names = ()
     direct_org_id = ""
     preferred_name = ""
     ambiguous_local_name = False
@@ -284,8 +359,6 @@ def _lookup_budget(body: CrossBorderBudgetQuery, db: Session):
         row = ("",)
         preset = DEPARTMENT_BUDGET_PRESET if body.cost_type == "department" else PROJECT_BUDGET_PRESET
     elif body.cost_type == "department":
-        from utils.department_paths import build_department_path_map
-
         model = models.Department
         department = db.query(model).filter(model.dept_code == code, model.enabled.is_(True)).first()
         row = (department.dept_name,) if department else None
@@ -305,7 +378,60 @@ def _lookup_budget(body: CrossBorderBudgetQuery, db: Session):
         raise HTTPException(404, "该费用归属不存在或已停用，请重新选择。")
 
     name = row[0]
-    demo = not direct_org_id and os.getenv("XFT_BUDGET_DEMO") == "1"
+    source_code = body.source_dept_code or (code if body.cost_type == "department" and not direct_org_id else "")
+    rules = active_rules(db) if source_code else []
+    if body.cost_type == "project":
+        rules = [item for item in rules if item.kind == "special"]
+    if source_code and (rules or (body.cost_type == "department" and not direct_org_id)):
+        departments = db.query(models.Department).all()
+        paths = build_department_path_map(departments)
+        if source_code.startswith(XFT_ORG_PREFIX):
+            source_name = body.source_dept_name or ""
+            matches = [item for item in departments if item.enabled and paths[item.id] == source_name]
+            if not matches:
+                matches = [item for item in departments if item.enabled and item.dept_name == source_name]
+        else:
+            matches = [item for item in departments if item.enabled and item.dept_code == source_code]
+        by_id = {item.id: item for item in departments}
+        from collections import Counter
+
+        enabled_names = Counter(item.dept_name for item in departments if item.enabled)
+
+        def budget_names(chain):
+            return tuple(dict.fromkeys(
+                candidate for item in chain if item.enabled
+                for candidate in (paths[item.id], item.dept_name)
+                if candidate == paths[item.id] or enabled_names[candidate] == 1
+            ))
+
+        if len(matches) > 1 and any(matching_rules(rules, ancestors(item, by_id)) for item in matches):
+            raise HTTPException(409, "来源部门存在同名，请管理员核对组织规则")
+        source = matches[0] if len(matches) == 1 else None
+        chain = ancestors(source, by_id)
+        matches = matching_rules(rules, chain)
+        if len(matches) > 1:
+            raise HTTPException(409, "该部门命中多条同优先级预算规则，请人工核对")
+        rule = matches[0] if matches else None
+        if rule and (rule.kind == "special" or body.cost_type == "department"):
+            query_kind = "department"
+            preset = DEPARTMENT_BUDGET_PRESET
+            direct_org_id = rule.target_org_id
+            name = rule.target_name or source.dept_name
+            preferred_name = ""
+            ambiguous_local_name = False
+            if rule.kind == "special":
+                query_override = {"scope": query_kind, "budgetPlanId": rule.plan_id,
+                                  "budgetPlanName": rule.plan_name, "subjectNames": [rule.subject]}
+                if not direct_org_id and not rule.target_name:
+                    match_index = next(index for index, item in enumerate(chain) if item.dept_code in rule.source_codes)
+                    fallback_names = budget_names(chain[:match_index + 1])
+                    # No plain-name default is safe when the local leaf name is ambiguous.
+                    name = paths[source.id]
+        else:
+            rule = None
+            if body.cost_type == "department" and len(chain) > 1 and not direct_org_id:
+                fallback_names = budget_names(chain)
+    demo = not rule and not direct_org_id and os.getenv("XFT_BUDGET_DEMO") == "1"
     if demo:
         from xft_budget.demo import DemoBudgetClient
 
@@ -315,33 +441,39 @@ def _lookup_budget(body: CrossBorderBudgetQuery, db: Session):
     try:
         config_path = BASE_DIR / "query-config.json"
         config = json.loads(config_path.read_text(encoding="utf-8-sig"))
-        org_id = direct_org_id or config.get("courierOrgIds", {}).get(body.cost_type, {}).get(code, "")
+        org_id = direct_org_id or ("" if rule else config.get("courierOrgIds", {}).get(body.cost_type, {}).get(code, ""))
         result = query_budget(
-            client, body.cost_type, name, org_id="" if demo else org_id,
+            client, query_kind, name, org_id="" if demo else org_id,
             preset=preset, config_path=config_path,
             preferred_name=preferred_name if not demo else "",
+            fallback_names=fallback_names if not demo else (),
+            query_override=query_override,
         )
     except (OSError, ValueError, RuntimeError):
         raise HTTPException(502, "薪福通预算查询失败，请稍后重试。") from None
 
     if len({row["orgId"] for row in result["records"]}) > 1:
         raise HTTPException(409, "薪福通存在同名预算组织，无法确认余额。")
+    if rule and not result["records"]:
+        raise HTTPException(409, "匹配规则的目标组织或科目没有当前期预算记录，请人工核对。")
     if not demo and not org_id and ambiguous_local_name and (
-        preferred_name == name or result["requestedName"] != preferred_name or not result["records"]
+        not result["records"] or result["requestedName"] == name or
+        (result["requestedName"] != preferred_name and result["requestedName"] not in fallback_names)
     ):
         raise HTTPException(409, "该部门名称在多个路径下出现，请配置对应的薪福通组织 ID。")
     selected = result["selected"]
     if preset == PROJECT_BUDGET_PRESET and len(result["records"]) > 1:
         raise HTTPException(409, "当前项目科目存在多条预算，请人工核对。")
-    if body.cost_type == "department":
-        for subject in config["queries"][preset]["subjectNames"]:
+    if query_kind == "department":
+        for subject in (query_override or config["queries"][preset])["subjectNames"]:
             candidates = [record for record in result["records"] if record["subjectName"] == subject]
             if candidates:
                 if len(candidates) != 1:
                     raise HTTPException(409, "当前部门科目存在多条预算，请人工核对。")
                 selected = candidates[0]
                 break
-    return {"demo": demo, "budget": selected}
+    return {"demo": demo, "budget": selected, "rule": rule.name if rule else None,
+            "plan_id": result.get("budgetPlanId")}
 
 
 @router.post("/quotes")
@@ -462,7 +594,10 @@ def _review_budget(body, client, db, audit):
     code = body.project_code if body.cost_type == "project" else body.dept_code
     if not body.cost_type or not code:
         return "unverified", "缺少可核验的费用归属编码"
-    result = _lookup_budget(CrossBorderBudgetQuery(cost_type=body.cost_type, cost_code=code), db)
+    result = _lookup_budget(CrossBorderBudgetQuery(
+        cost_type=body.cost_type, cost_code=code, source_dept_code=body.dept_code,
+        source_dept_name=body.dept_name,
+    ), db)
     if result["demo"] and not automatic_approval_demo_enabled(client):
         return "unverified", "模拟预算仅用于本地演示"
     budget = result["budget"]
@@ -471,7 +606,9 @@ def _review_budget(body, client, db, audit):
     audit.update({"org_id": budget["orgId"], "subject": budget["subjectName"],
                   "period_start": budget["startDate"], "period_end": budget["endDate"],
                   "balance": budget["remainQuota"], "budget_mock": result["demo"]})
-    if body.cost_type == "department" and code.startswith(XFT_ORG_PREFIX):
+    if result.get("rule"):
+        audit.update(rule=result["rule"], budget_org_name=budget["orgName"], budget_plan_id=result.get("plan_id"))
+    elif body.cost_type == "department" and code.startswith(XFT_ORG_PREFIX):
         body.dept_name = budget["orgName"]
     elif body.cost_type == "project" and code.startswith(XFT_ORG_PREFIX):
         body.project_name = budget["orgName"]
@@ -557,13 +694,15 @@ def create_cross_border(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
+    from api.budget_permission import may_skip_budget, resolve_exempt_cost_assignment, skipped_budget_review
+
     require_local_cross_border_admin(request)
     current_user = _current_user(request)
     region_code = request_region(
         db, current_user, body.debug_region_code,
         auth_enabled=_request_auth_enabled(request),
     )
-    assert_sender_address_allowed(db, current_user, body.model_dump())
+    assert_sender_address_allowed(db, current_user, body.model_dump(), region_code)
     user_id = int(current_user["id"]) if current_user else None
     from courier import get_courier
     client = get_courier(COURIER_TYPE, db, region_code)
@@ -590,21 +729,21 @@ def create_cross_border(
             raise HTTPException(422, [{"loc": ["body", field], "msg": str(exc)}]) from None
     if not client.is_mock and (configuration_error := client._configuration_error()):
         raise HTTPException(503, configuration_error)
-    if not body.dept_code.startswith(XFT_ORG_PREFIX):
-        raise HTTPException(422, "请选择薪福通中的费用归属部门。")
-    department = next((item for item in cross_border_departments()["items"]
-                       if item["dept_code"] == body.dept_code), None)
-    if department is None:
-        raise HTTPException(422, "所选部门已无当前期快递费预算，请刷新后重新选择。")
-    body.dept_name = department["dept_name"]
-    if body.cost_type == "project":
-        if not body.project_code or not body.project_code.startswith(XFT_ORG_PREFIX) or body.project_code == XFT_ORG_PREFIX:
-            raise HTTPException(422, "请选择薪福通中的项目。")
-        # A cached name can label a previously offered project if the live budget is unavailable.
-        # Only the live budget lookup below can establish current eligibility and approve it.
-        body.project_name = next((item["project_name"] for item in _project_directory[1]
-                                  if item["project_code"] == body.project_code), None)
+    skip_budget = may_skip_budget(db, user_id)
+    if skip_budget:
+        resolve_exempt_cost_assignment(db, body)
     else:
+        department = next((item for item in cross_border_departments(db)["items"]
+                           if item["dept_code"] == body.dept_code), None)
+        if department is None:
+            raise HTTPException(422, "所选部门已无当前期快递费预算，请刷新后重新选择。")
+        body.dept_name = department["dept_name"]
+        if body.cost_type == "project":
+            if not body.project_code or not body.project_code.startswith(XFT_ORG_PREFIX) or body.project_code == XFT_ORG_PREFIX:
+                raise HTTPException(422, "请选择薪福通中的项目。")
+            body.project_name = next((item["project_name"] for item in cross_border_projects()["items"]
+                                      if item["project_code"] == body.project_code), None)
+    if body.cost_type != "project":
         body.project_code = body.project_name = None
 
     # 基础校验
@@ -654,16 +793,12 @@ def create_cross_border(
         raise HTTPException(422, message)
     precheck_warning = str(precheck.get("warning") or "").strip()
 
-    audit = _check_budget(body, client, db)
+    audit = skipped_budget_review() if skip_budget else _check_budget(body, client, db)
     decision, review_message, budget_passed = audit["decision"], audit["message"], audit["passed"]
     if body.cost_type == "project" and not body.project_name:
         if decision == "unverified":
             raise HTTPException(503, "暂无法核验所选项目，请稍后重试。")
         raise HTTPException(422, "所选项目已无当前期其他成本预算，请刷新后重新选择。")
-    auto_approved = budget_passed and not precheck_warning and (
-        automatic_approval_demo_enabled(client)
-        or (not client.is_mock and not audit.get("budget_mock") and precheck.get("carrier_checked"))
-    )
     order = models.Order(
         order_no=order_no,
         courier_type=COURIER_TYPE,
@@ -697,7 +832,11 @@ def create_cross_border(
             "budget_review": {"passed": budget_passed, "message": review_message},
         }, ensure_ascii=False),
     )
-    assign_approval(order, db)
+    policy = assign_approval(order, db)
+    auto_approved = budget_passed and not requires_manual_approval(policy) and not precheck_warning and (
+        automatic_approval_demo_enabled(client)
+        or (not client.is_mock and not audit.get("budget_mock") and precheck.get("carrier_checked"))
+    )
     if decision == "rejected":
         order.approval_total_levels = order.approval_current_level = 1
         order.approval_level1_required = False
@@ -1167,6 +1306,7 @@ def query_cross_border_actual_freight(
 @router.post("/{order_id}/retry")
 def retry_cross_border(order_id: int, request: Request, db: Session = Depends(get_db)):
     """对下单失败的跨境单重新调用顺丰下单。"""
+    from api.budget_permission import may_skip_budget, was_budget_skipped
     from api.order_dispatch import dispatch_order
 
     require_local_cross_border_admin(request)
@@ -1175,6 +1315,11 @@ def retry_cross_border(order_id: int, request: Request, db: Session = Depends(ge
         raise HTTPException(409, "原单结果未确认，请先通过顺丰核对，避免重复下单")
     if order.status != "failed":
         raise HTTPException(400, "只有下单失败的跨境单可以重试")
+    if was_budget_skipped(order) and not may_skip_budget(db, order.created_by):
+        check = recheck_pending_budget(order, db)
+        if not check["passed"]:
+            db.rollback()
+            raise HTTPException(409, "申请人的预算豁免已撤销：" + check["message"])
     result = dispatch_order(order, db)
     if not result.get("ok"):
         raise HTTPException(400, result.get("message") or "重试下单失败")

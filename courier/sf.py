@@ -6,6 +6,8 @@
 import base64
 import hashlib
 import json
+import logging
+import math
 import random
 import re
 import time
@@ -17,6 +19,8 @@ import requests
 from .base import CourierClient
 from config.settings import settings
 from utils.http_session import pooled_post
+
+quote_log = logging.getLogger("uvicorn.error.order_actions")
 
 
 class SFCourier(CourierClient):
@@ -87,7 +91,8 @@ class SFCourier(CourierClient):
                 self.api_url,
                 data=form,
                 headers={"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
-                timeout=self.timeout,
+                timeout=min(self.timeout, settings.courier_quote_timeout)
+                if service_code == self.SVC_QUERY_TIMETM else self.timeout,
             )
             response.raise_for_status()
             value = response.json()
@@ -95,6 +100,8 @@ class SFCourier(CourierClient):
                 value = json.loads(value)
             if not isinstance(value, dict):
                 raise ValueError("顺丰网关返回的不是 JSON 对象")
+            if service_code == self.SVC_QUERY_TIMETM:
+                value["_quote_request_id"] = form["requestID"]
             return value
         except (requests.RequestException, ValueError, json.JSONDecodeError) as exc:
             return {"_transport_error": f"顺丰网络或报文错误：{exc}"}
@@ -506,19 +513,36 @@ class SFCourier(CourierClient):
             rows = [rows]
         items = []
         for row in rows:
+            if not isinstance(row, dict):
+                continue
             fee = row.get("fee")
+            currency = str(row.get("currency") or "CNY").strip().upper()
+            fee_issue = None
             try:
-                fee = float(fee) if fee is not None and str(fee).strip() else None
-                if fee is not None and fee <= 0:
-                    fee = None
+                if fee is None or not str(fee).strip():
+                    fee_issue = "missing"
+                else:
+                    fee = float(fee)
+                    if not math.isfinite(fee):
+                        fee_issue = "invalid"
+                    elif fee <= 0:
+                        fee_issue = "nonpositive"
+                    elif currency != "CNY":
+                        fee_issue = "non_cny"
             except (TypeError, ValueError):
+                fee_issue = "invalid"
+            if fee_issue:
+                product = str(row.get("businessType") or "").strip()
+                quote_log.warning("sf_quote_fee request_id=%s product=%s reason=%s",
+                                  response.get("_quote_request_id", "-"),
+                                  product if re.fullmatch(r"[0-9]{1,8}", product) else "-", fee_issue)
                 fee = None
             items.append({
-                "business_type": str(row.get("businessType") or ""),
+                "business_type": str(row.get("businessType") or "").strip(),
                 "business_type_desc": str(row.get("businessTypeDesc") or ""),
                 "estimated_fee": fee,
                 "estimated_delivery": self._display_delivery_time(row.get("deliverTime")),
-                "currency": row.get("currency") or "CNY",
+                "currency": currency,
             })
         return {
             "success": True, "message": "顺丰时效价格查询成功",

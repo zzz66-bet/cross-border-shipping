@@ -22,7 +22,6 @@
     {% if is_mock %}<span class="region-badge" style="background:#fff7e6;color:#d46b08">模拟模式 · 不产生真实运单</span>{% else %}<span class="region-badge" style="background:#e6f7ff;color:#0958d9">正式模式 · 审批通过后向顺丰下单</span>{% endif %}
     <p style="margin-top:8px">文件、办公用品等小件寄往中国香港 / 中国澳门 / 中国台湾 · 提交后进入审批流程</p>
   </div>
-  <a class="btn btn-secondary" href="/cross-border-orders">📋 我的跨境单</a>
 </div>
 
 <div class="steps">
@@ -273,7 +272,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/shipping-cost-options.js?v=4"></script>
+<script src="/static/js/shipping-cost-options.js?v=7"></script>
 <script>
 (function () {
   const form = document.getElementById('cb-form');
@@ -615,9 +614,10 @@
     if (document.getElementById('cost_type_input').value !== 'project' || projectDirectoryState !== 'idle') return;
     projectDirectoryState = 'loading';
     const select = document.getElementById('project-select');
-    select.replaceChildren(new Option('正在加载薪福通项目…', ''));
+    select.replaceChildren(new Option('正在加载项目…', ''));
     window.refreshSearchableSelect?.(select);
-    const loaded = await loadShippingCostOptions('', onDeptChange, onProjectChange, null, '/api/cross-border/projects');
+    const loaded = await loadShippingCostOptions('', onDeptChange, onProjectChange, null,
+      {{ ('/api/projects?sort=recent' if may_skip_budget else '/api/cross-border/projects')|tojson }});
     projectDirectoryState = loaded ? 'loaded' : 'idle';
   };
 
@@ -628,7 +628,7 @@
   onCostType();
   loadShippingCostOptions(
     {{ (current_user_department or '')|tojson }}, onDeptChange, onProjectChange,
-    '/api/cross-border/departments', null
+    {{ ('/api/departments' if may_skip_budget else '/api/cross-border/departments')|tojson }}, null
   ).then(() => {
     // 自动带入默认企业寄件地址（与国内寄件一致：优先第一个企业地址，其次自定义）
     const addressIds = Object.keys(SENDER_ADDRESSES);
@@ -1013,12 +1013,15 @@
         }
         throw new Error(formatApiError(result.detail) || '提交失败');
       }
-      const outcome = result.status === 'rejected' ? 'rejected' : result.auto_approved
-        ? (result.dispatch_ok ? (result.is_mock ? 'mock_ordered' : 'ordered') : 'dispatch_pending')
-        : 'pending';
-      const params = new URLSearchParams({created: result.order_no || '', outcome});
-      if (result.budget_rejection_reason) params.set('reason', result.budget_rejection_reason);
-      location.href = '/cross-border-orders?' + params;
+      if (result.status === 'rejected') {
+        submission = null;
+        showSubmitError('预算审核未通过', result.budget_rejection_reason || '请核对费用归属后重新提交。');
+        document.getElementById(data.cost_type === 'project' ? 'cost-proj-box' : 'cost-dept-box').scrollIntoView({block:'center'});
+        btn.disabled = false; btn.textContent = '提交跨境单审批';
+        return;
+      }
+      alert(result.auto_approved ? (result.dispatch_ok ? '自动审批通过，下单成功。' : '自动审批通过，请在订单详情查看下单结果。') : '提交成功，等待审批。');
+      location.href = '/orders?kind=cross-border';
     } catch (error) {
       showSubmitError('提交失败', error.message);
       btn.disabled = false; btn.textContent = '提交跨境单审批';

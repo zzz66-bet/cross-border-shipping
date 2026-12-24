@@ -7,6 +7,7 @@ class MockSettings:
     sf_check_word: str = ""
     sf_monthly_card: str = ""
     sf_api_timeout: int = 10
+    courier_quote_timeout: int = 10
     sf_mock_mode: bool = True
     sf_live_order_enabled: bool = False
     sf_intl_api_url: str = ""

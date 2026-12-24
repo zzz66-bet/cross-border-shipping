@@ -1,13 +1,14 @@
 {% extends "base.html" %}
-{% block title %}我的跨境单{% endblock %}
+{% block title %}跨境订单{% endblock %}
 {% block content %}
 <div style="max-width:1180px;margin:0 auto;padding:20px 16px 60px">
   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:12px">
     <div>
-      <h1 style="font-size:24px;margin:0">{{ '全部跨境单' if admin_mode else '我的跨境单' }}</h1>
+      <h1 style="font-size:24px;margin:0">跨境订单</h1>
       <p style="color:var(--muted);margin:6px 0 0;font-size:13px">顺丰港澳台小件寄件记录与物流状态</p>
     </div>
     <div style="display:flex;gap:10px">
+      <a class="btn btn-secondary btn-sm" href="/orders?kind=cross-border">返回我的订单</a>
       <a class="btn btn-secondary btn-sm" href="/cross-border">✍️ 新建跨境单</a>
       <a class="btn btn-secondary btn-sm" href="/api/cross-border/export">⬇️ 导出CSV</a>
     </div>
@@ -377,6 +378,8 @@
   window.addEventListener('beforeunload', () => clearInterval(syncTimer));
 
   const params = new URLSearchParams(location.search);
+  const detailId = Number(params.get('order_id'));
+  if (Number.isSafeInteger(detailId) && detailId > 0) openDetail(detailId);
   const created = params.get('created');
   if (created) {
     const outcome = params.get('outcome');
